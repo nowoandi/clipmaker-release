@@ -23,7 +23,7 @@ import re
 import sys
 import time
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clip_lib as lib
@@ -165,8 +165,42 @@ def cmd_snapshot(args, cfg):
     if grok["reset"]:
         print(f"  вето провайдера до: {grok['reset'].get('until')} ({grok['reset'].get('note','')})")
 
+def project_key(raw):
+    """Ключ проекта в книге = имя папки проекта.
+
+    Предполёт ищет расход видео по именам проекта (папка, имя в project.json, путь), и запись под другим
+    ключом (путь, регистр, пусто) молча выпадала из счёта: 30.10.2026 в тестовом заказе ключ книги
+    разошёлся с именем проекта. Путь или существующая папка приводятся к имени папки; пустой ключ берётся
+    из $CLIP_PROJECT. Что в итоге записано, печатается."""
+    cand = (raw or "").strip()
+    from_env = False
+    if not cand:
+        cand = os.environ.get("CLIP_PROJECT", "").strip()
+        from_env = bool(cand)
+    if not cand:
+        return "", ""
+    if any(ch in cand for ch in ("/", "\\")) or Path(cand).is_dir():
+        cand = Path(cand.rstrip("/\\")).name
+    return cand, (" (взят из $CLIP_PROJECT)" if from_env else (" (приведён к имени папки)" if cand != (raw or "").strip() else ""))
+
+
+def norm_key(raw):
+    """Ключ проекта для СРАВНЕНИЯ при чтении книги: путь → имя папки, имя остаётся как есть.
+
+    31.10.2026: 7 записей <проект> лежат под ключом-путём с прямыми слэшами, а предполёт и
+    report сверяли ключ точно (в предполёте имена собирались с обратными слэшами) и видели 0 кр.
+    project_key приводит ключ при записи; старые записи и ключи, введённые руками, читаются через эту
+    функцию. $CLIP_PROJECT здесь не читается: пустой ключ в книге остаётся пустым."""
+    cand = (raw or "").strip()
+    if any(ch in cand for ch in ("/", "\\")):
+        cand = PureWindowsPath(cand.rstrip("/\\")).name
+    return cand
+
+
 def cmd_record(args, cfg):
     spent = None
+    key, key_note = project_key(args.project)
+    args.project = key or None
     if args.before is not None and args.after is not None:
         spent = round(args.before - args.after, 2)
     # Режим отправок пишется в книгу вместе с их числом: отправки стоят разного
@@ -180,7 +214,7 @@ def cmd_record(args, cfg):
             "kie_spent": spent, "grok_sends": args.sends,
             "grok_mode": mode_key if args.sends else None,
             "model": args.model, "clip_seconds": args.seconds, "note": args.note or ""})
-    parts = [f"записано: {args.stage}"]
+    parts = [f"записано: {args.stage}" + (f" · проект {key}{key_note}" if key else " · БЕЗ ключа проекта")]
     if spent is not None:
         parts.append(f"{spent} кр. Kie на {args.items or '?'} шт.")
         if args.items:
@@ -219,7 +253,7 @@ def cmd_report(args, cfg):
     events = load_events()
     since = time.time() - args.days * 24 * 3600 if args.days else 0
     spends = [e for e in events if e.get("kind") == "spend" and e.get("at", 0) >= since
-              and (not args.project or e.get("project") == args.project)]
+              and (not args.project or norm_key(e.get("project")) == norm_key(args.project))]
     print(f"── БУХГАЛТЕРИЯ · событий {len(spends)} за {args.days} дн. " + "─" * 8)
     if not spends:
         print("  пусто. Расход не фиксировался — значит ответа «сколько стоило» нет.")
@@ -229,7 +263,7 @@ def cmd_report(args, cfg):
     price = lib.grok_price(cfg)
     by_project = {}
     for e in spends:
-        p = e.get("project") or "(без проекта)"
+        p = norm_key(e.get("project")) or "(без проекта)"   # путь и имя одного проекта — одна строка отчёта
         d = by_project.setdefault(p, {"kie": 0.0, "sends": 0, "grok_pct": 0.0, "items": 0, "stages": {}})
         d["kie"] += float(e.get("kie_spent") or 0)
         d["sends"] += int(e.get("grok_sends") or 0)

@@ -110,8 +110,9 @@ def kie_price_per_sec(video, budget, table=None):
 def kie_spent_video(names):
     """Сколько кредитов Kie книга уже записала на видео этого проекта."""
     total = 0.0
+    keys = {clip_ledger.norm_key(n) for n in names} - {""}
     for e in clip_ledger.load_events():
-        if (e.get("kind") == "spend" and e.get("project") in names
+        if (e.get("kind") == "spend" and clip_ledger.norm_key(e.get("project")) in keys
                 and e.get("stage") in KIE_VIDEO_STAGES):
             total += float(e.get("kie_spent") or 0)
     return round(total, 2)

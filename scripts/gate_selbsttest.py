@@ -1646,14 +1646,16 @@ def main():
             print("      вывод:", detail.strip()[-400:].replace("\n", " | "))
 
     print("\n── смета движения: цена из таблицы, дубли из конфига ──")
-    for desc, ok, detail in motion_cost_checks():
+    motion_cost_results = motion_cost_checks()
+    for desc, ok, detail in motion_cost_results:
         errors += not ok
         print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
         if not ok and detail:
             print("      вывод:", detail.strip()[-400:].replace("\n", " | "))
 
-    print("\n── книга расходов: цена принятой секунды движения ──")
-    for desc, ok, detail in ledger_checks():
+    print("\n── книга расходов: цена принятой секунды движения, ключ проекта ──")
+    ledger_results = ledger_checks()
+    for desc, ok, detail in ledger_results:
         errors += not ok
         print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
         if not ok and detail:
@@ -1751,17 +1753,317 @@ def main():
         if not ok and detail:
             print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
 
+    print("\n── быстрая полоса: заказ по готовым входам ──")
+    order_results = order_checks(ffmpeg)
+    for desc, ok, detail in order_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
     total = (len(SCRIPT_CASES) + 1 + (len(FPS_CASES) if ffmpeg and Path(ffmpeg).exists() else 0)
              + len(ad_results) + len(hook_results) + len(preflight_results) + len(suno_results)
              + len(motion_results) + len(reality_results) + len(place_results) + len(cuts_results)
              + len(slideshow_results) + len(decisions_results) + len(subtitles_results)
-             + len(platform_results))
+             + len(platform_results) + len(motion_cost_results) + len(ledger_results)
+             + len(order_results))
     print()
     if errors:
         print(f"{errors} из {total} случаев неверны.")
         return 1
     print(f"Все {total} случаев верны.")
     return 0
+
+
+# ── Быстрая полоса: заказ по готовым входам (31.10.2026) ──────────────────────────────────────
+# Повод: «Тестовый заказ видео» (30.10.2026) за 48 минут дошёл до принятого ролика, собирая файлы для гейтов руками.
+# Проверяем без сети и без трат: баланс Kie подменён, референсы заданы ссылками (заливки нет), ролики синтетические.
+
+def tiny_png(path):
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + b"\x80\x60\x40" * 4 for _ in range(4))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def order_checks(ffmpeg):
+    import contextlib
+    import io
+    import os
+    import clip_ledger
+    import clip_order
+    import gate_order
+    import gate_preflight
+
+    results = []
+
+    def rec(desc, ok, detail=""):
+        results.append((desc, ok, detail))
+
+    def inproc(fn, script, *argv, balance=5000.0):
+        buf, code = io.StringIO(), 0
+        old_argv, old_bal = sys.argv, clip_ledger.kie_balance
+        clip_ledger.kie_balance = lambda cfg: (balance, None)
+        sys.argv = [script, *argv]
+        try:
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                ret = fn()
+            code = ret if isinstance(ret, int) else 0
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 2
+        finally:
+            sys.argv, clip_ledger.kie_balance = old_argv, old_bal
+        return code, buf.getvalue()
+
+    have_ff = bool(ffmpeg and Path(ffmpeg).exists())
+    motion1 = "The woman dances a lively cumbia on the spot; locked-off camera, no cuts, her skirt swings once."
+    scene2 = "Show her once from behind, standing in a plain light-grey studio with generous empty space above her head."
+    video = {"model": "grok-imagine/image-to-video", "duration": 6, "aspect_ratio": "9:16", "resolution": "720p"}
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        (root / "projects").mkdir()
+        cfg = dict(lib.load_config(), new_project_root=str(root / "projects"), order_max_scenes=3)
+        lib.write_json(root / "paths.json", cfg)
+        keys = ("CLIPMAKER_CONFIG", "LOCALAPPDATA", "CLIP_PROJECT")
+        old_env = {k: os.environ.get(k) for k in keys}
+        os.environ["CLIPMAKER_CONFIG"] = str(root / "paths.json")
+        os.environ["LOCALAPPDATA"] = str(root / "appdata")
+        os.environ.pop("CLIP_PROJECT", None)
+        tiny_png(root / "f1.png")
+
+        def order_file(slug, scenes=None):
+            d = {"name": "Заказ " + slug, "slug": slug, "video": video,
+                 "refs": {"hero": "https://example.com/hero.jpg"},
+                 "scenes": scenes or [
+                     {"id": "S01", "motion": motion1, "frame": "f1.png", "refs": ["hero"]},
+                     {"id": "S02", "scene": scene2, "motion": "She turns slowly to the camera and smiles once.",
+                      "refs": ["hero"], "ref_only": True}]}
+            lib.write_json(root / f"{slug}.json", d)
+            return str(root / f"{slug}.json")
+
+        def pj(pdir):
+            return lib.read_json(lib.find_project_json(pdir))
+
+        review_args = ["--light", "мягкий свет слева", "--camera", "средний план, горизонт ровный",
+                       "--color", "тёплая палитра", "--physics", "поза устойчивая", "--composition", "фигура по центру"]
+        try:
+            code, out = run_py("clip_order.py", "init", "--order", order_file("ord-a"))
+            pa = root / "projects" / "ord-a"
+            mk = {n: lib.read_marker(pa, n, 0) for n in ("order-ok.json", "density-ok.json", "script-ok.json", "prompts-ok.json")}
+            rec("init: проект заведён одной командой, гейты gate_order и gate_prompts пройдены, маркеры на месте",
+                code == 0 and all(mk.values()) and mk["density-ok.json"].get("order") is True
+                and mk["script-ok.json"].get("order") is True and pj(pa)["order"]["mode"] == "order"
+                and (pa / "frames" / "S01.png").exists() and (pa / "clip-memory" / "00-brief.md").exists(), out)
+
+            code, out = run_py("clip_order.py", "init", "--order", order_file("ord-bad", [{"id": "S01", "motion": ""}]))
+            rec("init: сцена без текста движения — отказ до заведения папки",
+                code != 0 and "нужны id и motion" in out and not (root / "projects" / "ord-bad").exists(), out)
+
+            code, out = run_py("clip_order.py", "init", "--order", order_file("ord-big", [
+                {"id": f"S0{i}", "scene": scene2, "motion": motion1, "refs": ["hero"]} for i in range(1, 5)]))
+            rec("gate_order: 4 сцены при потолке order_max_scenes = 3 — это полный клип, заказом не заводится",
+                code != 0 and "order_max_scenes" in out, out)
+
+            base = pj(pa)
+            c_cfg = lib.load_config()
+
+            def probs(mut):
+                p = json.loads(json.dumps(base))
+                mut(p)
+                return " | ".join(gate_order.problems_for(pa, p, c_cfg))
+
+            rec("gate_order: мост Grok вместо Kie — претензия (заказ идёт через api)",
+                "api" in probs(lambda p: p["video"].update(provider="bridge")))
+            rec("gate_order: ссылка сцены на референс, которого нет в canon.refs — претензия",
+                "не залит в canon.refs" in probs(lambda p: p["scenes"][0].update(refs=["ghost"])))
+            rec("gate_order: video_refs на несуществующий файл (и не кадр сцены) — претензия; кадр сцены проекта допустим",
+                "video_refs" in probs(lambda p: p["scenes"][0].update(video_refs=["anchors/none.png"]))
+                and "video_refs" not in probs(lambda p: p["scenes"][0].update(video_refs=["frames/S02.png"])))
+            sl = pa / "clip-memory" / "script"
+            sl.mkdir(parents=True, exist_ok=True)
+            lib.write_json(sl / "shotlist.json", {"form": "concept", "shots": []})
+            rec("gate_order: проект с настоящим шот-листом (form не order) — отказ: лазейкой в обход гейтов быстрая полоса не станет",
+                "полный клип" in probs(lambda p: None))
+            (sl / "shotlist.json").unlink()
+            rec("gate_order: без order.mode проект — не заказ",
+                "не заказ" in probs(lambda p: p.pop("order")))
+
+            # 31.10.2026, <проект>: 2 ролика по 10 с + 6 референсов R39 упёрлись в «80 с при потолке 60»:
+            # потолки считают снимаемые сцены, кадры-референсы (ref_only) — свой потолок.
+            g_cfg = dict(c_cfg, order_max_scenes=8, order_max_seconds=60, order_max_ref_scenes=12)
+
+            def mix(n_shoot, n_ref, dur=10):
+                def mut(p):
+                    p["video"]["duration"] = dur
+                    p["scenes"] = [dict({"id": f"S{i:02d}", "block": 1, "enabled": True, "refs": ["hero"],
+                                         "scene": scene2, "motion": motion1}, **({"ref_only": True} if i > n_shoot else {}))
+                                   for i in range(1, n_shoot + n_ref + 1)]
+                return mut
+
+            def probs_g(mut):
+                p = json.loads(json.dumps(base))
+                mut(p)
+                return " | ".join(gate_order.problems_for(pa, p, g_cfg))
+
+            rec("gate_order: 2 снимаемых по 10 с + 6 ref_only проходят потолки (<проект>); 12 референсов — граница, 13 — претензия",
+                "order_max" not in probs_g(mix(2, 6)) and "order_max" not in probs_g(mix(2, 12))
+                and "order_max_ref_scenes" in probs_g(mix(2, 13)))
+            rec("gate_order: 7 снимаемых по 10 с = 70 с при потолке 60 — по-прежнему претензия, ref_only лазейкой не стали",
+                "order_max_seconds" in probs_g(mix(7, 0)) and "order_max_seconds" in probs_g(mix(7, 5))
+                and "order_max_scenes" in probs_g(mix(9, 0, dur=6)))
+            rec("gate_order: все сцены ref_only — снимать нечего, претензия",
+                "нет снимаемых сцен" in probs_g(mix(0, 3)))
+
+            # смета: кадра S02 ещё нет
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pa))
+            rec("estimate: кадров не хватает — печатает цену кадров (1 × 6 кр.), смета видео после них, budget.json не пишется",
+                code == 0 and "S02" in out and "1 × 6 = 6 кр." in out
+                and not (pa / "clip-memory" / "reports" / "budget.json").exists(), out)
+
+            tiny_png(pa / "frames" / "S02.png")
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pa))
+            rec("estimate: кадры есть — расчёт 27 кр. за ролик, потолок 53 (ceil 27 × 1,94), без «да» budget.json не пишется",
+                code == 0 and "потолок видео       : 53 кр." in out
+                and not (pa / "clip-memory" / "reports" / "budget.json").exists(), out)
+
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pa), "--ceiling", "10",
+                               "--approve", "Да")
+            rec("estimate: потолок меньше одной съёмки — отказ", code != 0 and "не покрывает" in out, out)
+
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pa), "--takes", "1",
+                               "--approve", "Да, заказывай")
+            b = lib.read_json(pa / "clip-memory" / "reports" / "budget.json") if code == 0 else {}
+            rec("estimate --approve: budget.json с потолком 27 (один дубль), словами Админа и снимком баланса 5000",
+                code == 0 and b.get("verdict") == "OK" and b["motion"]["ceiling_credits"] == 27
+                and b.get("approved_by") == "Да, заказывай" and b["kie_balance"]["credits"] == 5000.0
+                and b["motion"]["model"] == video["model"], out)
+
+            code, out = run_py("clip_order.py", "review", "--project", str(pa), "--scene", "S01")
+            rec("review: принять кадр без описания пяти видов проверок нельзя (штамп)", code != 0 and "штамп" in out, out)
+            code, out = run_py("clip_order.py", "review", "--project", str(pa), "--scene", "S01", *review_args,
+                               "--admin-saw", "Согласен")
+            code2, out2 = run_py("gate_frames.py", "--project", str(pa), "--only", "S01")
+            rec("review: пять видов по фразе — разбор принимает gate_frames, sha1 кадра записан",
+                code == 0 and code2 == 0, out + out2)
+
+            code, out = inproc(gate_preflight.main, "gate_preflight.py", "--project", str(pa), "--provider", "api",
+                               "--only", "S01")
+            rec("предполёт после approve и разбора: проходит (ref_only-сцена S02 в партию не входит), маркер выдан",
+                code == 0 and lib.read_marker(pa, "preflight-ok.json", 30) is not None, out)
+
+            run_py("clip_order.py", "init", "--order", order_file("ord-c"))
+            pc = root / "projects" / "ord-c"
+            tiny_png(pc / "frames" / "S02.png")
+            run_py("clip_order.py", "review", "--project", str(pc), "--scene", "S01", *review_args)
+            code, out = inproc(gate_preflight.main, "gate_preflight.py", "--project", str(pc), "--provider", "api",
+                               "--only", "S01")
+            rec("предполёт без «да» Админа на смету: нет budget.json — стоп (деньги без согласия не тратятся)",
+                code != 0 and lib.read_marker(pc, "preflight-ok.json", 30) is None, out)
+
+            rec("format_problems: 1280x720 при заказе 9:16, короткая длина и верный ролик",
+                "формат" in " ".join(lib.format_problems(video, {"width": 1280, "height": 720, "duration": 6.0}))
+                and "длина" in " ".join(lib.format_problems(video, {"width": 720, "height": 1280, "duration": 3.0}))
+                and lib.format_problems(video, {"width": 720, "height": 1280, "duration": 6.0}) == [])
+
+            key, _ = clip_ledger.project_key("C:/ClipMaker/projects/ord-a")
+            os.environ["CLIP_PROJECT"] = str(pa)
+            key_env, _ = clip_ledger.project_key("")
+            os.environ.pop("CLIP_PROJECT", None)
+            rec("книга расходов: ключ проекта — имя папки (путь приводится, пустой берётся из $CLIP_PROJECT, имя не трогается)",
+                key == "ord-a" and key_env == "ord-a" and clip_ledger.project_key("pX")[0] == "pX")
+
+            # KKT-02 (31.10.2026): записи под ключом-путём (прямые слэши, чужой родитель), именем и путём с обратными слэшами
+            # читаются как один проект; чужой проект и этап кадров в видео-расход не попадают.
+            for stage, spent, proj in (("shoot", 27.0, "C:/ClipMaker/projects/ord-a"), ("shoot", 18.0, "ord-a"),
+                                       ("frames", 6.0, "C:\\ClipMaker\\projects\\ord-a"), ("shoot", 99.0, "ord-other")):
+                clip_ledger.append({"kind": "spend", "project": proj, "stage": stage, "kie_spent": spent})
+            code, out = run_py("clip_ledger.py", "report", "--project", "ord-a", "--project-dir", str(pa))
+            rec("книга: предполёт читает записи под ключом-путём (видео 27 + 18 = 45, кадры и чужой проект не считаются)",
+                gate_preflight.kie_spent_video({str(pa)}) == 45.0
+                and gate_preflight.kie_spent_video({"ord-a", "ord-a", ""}) == 45.0
+                and gate_preflight.kie_spent_video({"ord-nothing"}) == 0.0)
+            rec("книга: report --project ord-a видит три записи под тремя написаниями ключа одной строкой отчёта, чужой проект не виден",
+                code == 0 and "событий 3" in out and "shoot 45" in out and "frames 6" in out and "ord-other" not in out, out)
+
+            if have_ff:
+                def mk_clip(path, size):
+                    r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                                        "testsrc2=s=720x1280:d=1", "-frames:v", "1", str(pa / "frames" / "S01.png")],
+                                       capture_output=True)
+                    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-i",
+                                    str(pa / "frames" / "S01.png"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                                    "-t", "6", "-vf", f"scale={size}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                    "-c:a", "aac", "-shortest", str(path)], capture_output=True)
+                    return r.returncode
+                (pa / "clips").mkdir(exist_ok=True)
+                mk_clip(pa / "clips" / "S01.mp4", "1280:720")
+                code, out = run_py("clip_order.py", "check", "--project", str(pa))
+                code2, out2 = run_py("clip_order.py", "accept", "--project", str(pa), "--scene", "S01",
+                                     "--reason", "тест принятия", "--by", "Принимаем")
+                rec("check: ролик 1280x720 при заказе 9:16 — не годится (формат), и принять его нельзя без --ignore",
+                    code != 0 and "заказано 9:16" in out and code2 != 0 and "--ignore" in out2
+                    and not lib.verdicts_path(pa).exists(), out + out2)
+                mk_clip(pa / "clips" / "S01.mp4", "720:1280")
+                code, out = run_py("clip_order.py", "check", "--project", str(pa))
+                code2, out2 = run_py("clip_order.py", "accept", "--project", str(pa), "--scene", "S01",
+                                     "--reason", "тест принятия: 9:16, кадр совпал", "--by", "Принимаем")
+                v = lib.read_json(lib.verdicts_path(pa)) if lib.verdicts_path(pa).exists() else []
+                rec("check и accept: ролик 720x1280, первый кадр совпал — годится; вердикт со словами Админа записан в verdicts.json",
+                    code == 0 and code2 == 0 and len(v) == 1 and v[0]["scene_ok"] is True and v[0]["said"] == "Принимаем",
+                    out + out2)
+
+                # KKT-01 (31.10.2026): у сцены с video_refs первый кадр — справка, у сцены с одной картинкой — стоп
+                import gate_conformance
+
+                def still(name, src):
+                    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", src,
+                                    "-frames:v", "1", str(pa / "frames" / name)], capture_output=True)
+
+                still("other.png", "smptebars=s=720x1280")        # от testsrc2 кадра сцены: dist 105
+                still("third.png", "mandelbrot=s=720x1280")       # от обоих далеко (121 и 108)
+                subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-i",
+                                str(pa / "frames" / "other.png"), "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                                "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                                str(pa / "clips" / "S01.mp4")], capture_output=True)
+                d_scene = gate_conformance.hamming(gate_conformance.ahash(ffmpeg, str(pa / "clips" / "S01.mp4"), seek=0),
+                                                   gate_conformance.ahash(ffmpeg, str(pa / "frames" / "S01.png")))
+                limit = int(lib.load_config().get("conformance_max_dist", 12))
+                code, out = run_py("clip_order.py", "check", "--project", str(pa))
+                code2, out2 = run_py("clip_order.py", "accept", "--project", str(pa), "--scene", "S01",
+                                     "--reason", "тест: первый кадр не кадр сцены", "--by", "Принимаем")
+                rec(f"check: одна картинка, первый кадр ролика не кадр сцены (dist {d_scene} > {limit}) — по-прежнему стоп, принять нельзя без --ignore",
+                    d_scene > limit and code != 0 and "не совпал с заказанным" in out and code2 != 0 and "--ignore" in out2,
+                    out + out2)
+
+                pjf = lib.find_project_json(pa)
+                pdata = lib.read_json(pjf)
+                pdata["scenes"][0]["video_refs"] = ["frames/other.png"]
+                lib.write_json(pjf, pdata)
+                code, out = run_py("clip_order.py", "check", "--project", str(pa))
+                code2, out2 = run_py("clip_order.py", "accept", "--project", str(pa), "--scene", "S01",
+                                     "--reason", "тест: первый кадр совпал с картинкой из video_refs", "--by", "Принимаем")
+                rec("check и accept: у сцены video_refs первый кадр совпал с картинкой из списка — годится, справка называет картинку, принять можно без --ignore",
+                    code == 0 and "годится" in out and "справка: первый кадр совпал с frames/other.png" in out and code2 == 0, out + out2)
+
+                pdata["scenes"][0]["video_refs"] = ["frames/third.png"]
+                lib.write_json(pjf, pdata)
+                code, out = run_py("clip_order.py", "check", "--project", str(pa))
+                rec("check: у сцены video_refs первый кадр далёк от кадра сцены и от всех картинок — не стоп, справка с минимумом и словом «глазами»",
+                    code == 0 and "годится" in out and "справка: первый кадр ближе всего к" in out and "глазами" in out, out)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    return results
 
 
 if __name__ == "__main__":

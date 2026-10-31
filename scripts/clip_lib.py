@@ -468,6 +468,54 @@ def file_sha1(path):
     return h.hexdigest()
 
 
+def probe_clip(ffmpeg, path):
+    """Размер, длина и звук ролика через `ffmpeg -i` (ffprobe на машине нет, R22). None — не прочитался."""
+    import re
+    import subprocess
+    try:
+        r = subprocess.run([str(ffmpeg), "-hide_banner", "-i", str(path)], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+    except Exception:
+        return None
+    txt = r.stderr or ""
+    wh = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})(?=[\s,\[])", txt)
+    du = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", txt)
+    if not wh:
+        return None
+    secs = (int(du.group(1)) * 3600 + int(du.group(2)) * 60 + float(du.group(3))) if du else None
+    return {"width": int(wh.group(1)), "height": int(wh.group(2)), "duration": secs, "audio": "Audio:" in txt}
+
+
+def format_problems(video, info):
+    """Претензии к готовому ролику против заказа в project.json → video (аспект, разрешение, длина).
+
+    30.10.2026 тестовый заказ получил 1280x720 вместо 9:16: расхождение вскрылось только потому, что
+    ролик открыли ffmpeg-ом руками. Проверка стоит сразу после скачивания, а не в приёмке."""
+    if not info or not info.get("width"):
+        return ["формат не прочитан: ffmpeg не вернул размер (файл битый или не видео)"]
+    probs = []
+    w, h = info["width"], info["height"]
+    asp = str(video.get("aspect_ratio") or "9:16")
+    try:
+        a, b = asp.split(":")
+        want = float(a) / float(b)
+    except Exception:
+        want = None
+    if want and abs((w / h) - want) / want > 0.03:
+        probs.append(f"формат: пришло {w}x{h}, заказано {asp}: ролик другого формата, деньги за него потрачены")
+    res = str(video.get("resolution") or "720p")
+    try:
+        need = int(res.rstrip("p")) * 0.9
+    except Exception:
+        need = 0
+    if need and min(w, h) < need:
+        probs.append(f"разрешение: короткая сторона {min(w, h)} px при заказе {res}")
+    dur = float(video.get("duration") or 6)
+    if info.get("duration") is not None and info["duration"] < dur - 0.6:
+        probs.append(f"длина: {info['duration']:.2f} с при заказе {dur:g} с")
+    return probs
+
+
 def frames_review_problems(pdir, scene_ids, project_name=None):
     """Претензии к разбору кадров перечисленных сцен; пустой список — можно снимать видео."""
     path = Path(pdir).joinpath(*FRAME_REVIEW_FILE)
