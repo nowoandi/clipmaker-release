@@ -553,12 +553,17 @@ def _projekt_datei(cmd, pdir):
         return None
 
 
-def _video_cfg(cmd, pdir):
+def _projekt(cmd, pdir):
     try:
         p = _projekt_datei(cmd, pdir)
-        return (lib.read_json(p).get("video") or {}) if p else None
+        return lib.read_json(p) if p else None
     except Exception:
         return None
+
+
+def _video_cfg(cmd, pdir):
+    proj = _projekt(cmd, pdir)
+    return (proj.get("video") or {}) if proj is not None else None
 
 
 def video_provider(cmd, pdir):
@@ -622,7 +627,8 @@ def kie_marker_check(marker, cmd, pdir, ttl):
         if blok != int(marker.get("block") or 0):
             block(f"ГЕЙТ CLIPMAKER (R08): предполёт Kie считал блок {marker.get('block') or 'все'}, "
                   f"а команда берёт другой.\n" + nachher)
-    video = _video_cfg(cmd, pdir)
+    proj = _projekt(cmd, pdir)
+    video = (proj.get("video") or {}) if proj is not None else None
     if video is None:
         block(f"ГЕЙТ CLIPMAKER (R08): не прочитал project*.json в {pdir} — цену партии Kie не сверить.")
     if (video.get("duration") or 6) != marker.get("duration") or video.get("model") != marker.get("model"):
@@ -630,6 +636,29 @@ def kie_marker_check(marker, cmd, pdir, ttl):
               f"Посчитано: {marker.get('model')}, {marker.get('duration')} с. "
               f"Сейчас: {video.get('model')}, {video.get('duration') or 6} с.\n"
               "Цена ролика уже другая: новый предполёт.\n" + nachher)
+    # Длительность сцены (scene.duration, 01.11.2026): та же причина, что у video.duration, только по сценам партии.
+    # Маркер без durations (посчитан до 0.8.42) своих длительностей сцен не знает: такой маркер годится, только если
+    # у сцен партии нет длительности, отличной от video.duration.
+    gezaehlt_dur = marker.get("durations")
+    by_id = {s.get("id"): s for s in proj.get("scenes", [])}
+    pruefen = [sid for sid in (ids if ids else gezaehlt)
+               if not isinstance(gezaehlt_dur, dict) or sid in gezaehlt_dur]
+    try:
+        jetzt = {sid: lib.scene_seconds(by_id.get(sid), video) for sid in pruefen}
+    except (TypeError, ValueError):
+        block("ГЕЙТ CLIPMAKER (R08): у сцены в project.json duration не число секунд — цену партии Kie не сверить.")
+    if isinstance(gezaehlt_dur, dict):
+        anders = [f"{sid}: посчитано {float(gezaehlt_dur[sid]):g} с, сейчас {jetzt[sid]:g} с"
+                  for sid in pruefen if jetzt[sid] != float(gezaehlt_dur[sid])]
+    else:
+        anders = [f"{sid}: сейчас {d:g} с, а общая длительность {float(video.get('duration') or 6):g} с"
+                  for sid, d in jetzt.items() if d != float(video.get("duration") or 6)]
+    if anders:
+        block("ГЕЙТ CLIPMAKER (R08): "
+              + ("после предполёта Kie сменилась длительность сцен партии (scene.duration)."
+                 if isinstance(gezaehlt_dur, dict) else
+                 "у сцен партии своя длительность (scene.duration), а маркер предполёта посчитан без неё.")
+              + "\n  " + "\n  ".join(anders) + "\nЦена ролика уже другая: новый предполёт.\n" + nachher)
 
 
 def main():

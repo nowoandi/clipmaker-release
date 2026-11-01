@@ -42,6 +42,43 @@ def estimate(cfg, model, duration, scenes, takes=None):
     }
 
 
+def estimate_scenes(cfg, model, durations, takes=None):
+    """Смета для сцен, у каждой из которых своя длительность (scene.duration, 01.11.2026).
+
+    Одна длительность на всех — тот же результат, что у estimate(). Разные: цена ролика у каждой своя,
+    credits_per_clip и duration в ответе None, добавлены durations (по сценам) и groups ([(секунды, штук, цена ролика)]).
+    credits_per_sec — общая цена секунды, если у всех сцен она одна (модель с ценой за секунду), иначе None."""
+    durs = [float(d) for d in durations]
+    uniq = sorted(set(durs))
+    if len(uniq) <= 1:
+        r = estimate(cfg, model, uniq[0] if uniq else 6, len(durs), takes)
+        r["durations"], r["groups"] = durs, [(uniq[0] if uniq else 6.0, len(durs), r["credits_per_clip"])]
+        return r
+    takes = mp.takes_factor(cfg) if takes is None else float(takes)
+    groups, one, per_secs, status, source = [], 0.0, set(), "", ""
+    for d in uniq:
+        price = mp.lookup(cfg, model, d)
+        if price is None:
+            raise mp.NoPrice(f"модели {model} нет в motion_prices (config/paths.json): цену не посчитать. "
+                             f"Внеси её из прайса Kie или замера, не из памяти.")
+        n = durs.count(d)
+        groups.append((d, n, price["credits_per_clip"]))
+        one += price["credits_per_clip"] * n
+        per_secs.add(price["credits_per_sec"])
+        status = status if status == "страница" else price["status"]      # худший статус виден
+        source = price["source"]
+    one = round(one, 2)
+    with_takes = round(one * takes, 2)
+    return {
+        "model": model, "duration": None, "durations": durs, "groups": groups, "scenes": len(durs),
+        "takes_factor": takes, "credits_per_clip": None,
+        "credits_per_sec": per_secs.pop() if len(per_secs) == 1 else None,
+        "credits_one_take": one, "credits_with_takes": with_takes, "ceiling_credits": int(math.ceil(with_takes)),
+        "usd_one_take": mp.usd(cfg, one), "usd_with_takes": mp.usd(cfg, with_takes),
+        "price_status": status, "price_source": source,
+    }
+
+
 def main():
     lib.setup_io()
     ap = argparse.ArgumentParser(description="Смета движения в кредитах Kie и долларах")
@@ -56,6 +93,7 @@ def main():
 
     cfg = lib.load_config()
     model, duration, scenes = args.model, args.duration, args.scenes
+    mixed = None
     if args.project or args.file:
         pdir = lib.project_dir(args.project)
         project = lib.read_json(lib.find_project_json(pdir, args.file))
@@ -63,13 +101,17 @@ def main():
         model = model or video.get("model")
         duration = duration if duration is not None else (video.get("duration") or 6)
         if scenes is None:
-            scenes = sum(1 for s in project.get("scenes", []) if s.get("enabled") is not False)
+            enabled = [s for s in project.get("scenes", []) if s.get("enabled") is not False]
+            scenes = len(enabled)
+            # scene.duration (01.11.2026): сцены с разной длительностью считаются каждая по своей цене
+            if args.duration is None and any(s.get("duration") for s in enabled):
+                mixed = [lib.scene_seconds(s, video) for s in enabled]
     if duration is None:
         duration = 6
     if not model or not scenes:
         lib.fail("нужны модель и число сцен: --model и --scenes или --project с video.model и сценами.")
     try:
-        r = estimate(cfg, model, duration, scenes, args.takes)
+        r = estimate_scenes(cfg, model, mixed, args.takes) if mixed else estimate(cfg, model, duration, scenes, args.takes)
     except mp.NoPrice as e:
         lib.fail(str(e))
 
@@ -79,7 +121,21 @@ def main():
                                    "price_status", "price_source")}
         if r["credits_per_sec"] is not None:
             block["credits_per_sec"] = r["credits_per_sec"]
+        if mixed:
+            block["durations"] = r["durations"]
         print(json.dumps(block, ensure_ascii=False, indent=2))
+        return
+    if mixed:
+        print(f"── СМЕТА ДВИЖЕНИЯ · {model} · {scenes} сцен, свои длительности " + "─" * 6)
+        for d_, n_, c_ in r["groups"]:
+            print(f"  {n_} × {d_:g} с          : {c_} кр. за ролик · ${mp.usd(cfg, c_)}")
+        print(f"  одна съёмка сцен    : {r['credits_one_take']} кр. · ${r['usd_one_take']}")
+        print(f"  с дублями ×{r['takes_factor']:g}      : {r['credits_with_takes']} кр. · ${r['usd_with_takes']}  "
+              f"→ потолок {r['ceiling_credits']} кр.")
+        print(f"  цена                : {r['price_status'] or '—'}: {r['price_source']}")
+        if r["price_status"] != "замер":
+            print("  ВНИМАНИЕ: цена с прайса, нашим прогоном не проверена (R23): заявлено — проверяется пилотом.")
+        print("─" * 46)
         return
     d = f"{duration:g}"
     print(f"── СМЕТА ДВИЖЕНИЯ · {model} · {d} с · {scenes} сцен " + "─" * 6)

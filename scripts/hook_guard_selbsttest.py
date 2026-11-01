@@ -355,6 +355,7 @@ ORT_FAELLE = [
 KIE_MARKER = {"provider": "api", "scenes": ["S01", "S02", "S03"], "only": True, "block": 0,
               "model": "grok-imagine/image-to-video", "duration": 6}
 KIE_ALLE = dict(KIE_MARKER, scenes=["S01", "S02", "S03", "S04"], only=False)
+KIE_SZENEN = dict(KIE_MARKER, durations={"S01": 7.0, "S02": 10.0, "S03": 6.0})
 BRUECKE = {"provider": "bridge", "planned": 4}
 KIE_FAELLE = [
     ("Kie по маркеру Kie, --only внутри посчитанного — проходит и сжигает маркер",
@@ -387,6 +388,22 @@ KIE_FAELLE = [
     ("Kie и мост в одной команде — стоит",
      KIE_MARKER, f"node {VIDEO_JS} project.json --provider api --only S01; node {CLIPS_JS}", 6, 2,
      "и через Kie, и через мост", True, "Bash"),
+    # scene.duration (01.11.2026): цепочка планов 7, 10 и 6 с. dauer здесь — (video.duration, {сцена: её секунды}).
+    ("scene.duration 7/10/6: секунды сцен те же, что посчитал предполёт — проходит",
+     KIE_SZENEN, f"node {VIDEO_JS} project.json --provider api --only S01,S02,S03", (6, {"S01": 7, "S02": 10}), 0, "",
+     False, "Bash"),
+    ("после предполёта у S02 duration 10 → 12 — цена другая, стоит",
+     KIE_SZENEN, f"node {VIDEO_JS} project.json --provider api --only S01,S02,S03", (6, {"S01": 7, "S02": 12}), 2,
+     "сменилась длительность сцен", True, "Bash"),
+    ("duration сменилась у сцены вне --only — партию не касается, проходит",
+     KIE_SZENEN, f"node {VIDEO_JS} project.json --provider api --only S01", (6, {"S01": 7, "S02": 12}), 0, "",
+     False, "Bash"),
+    ("маркер без durations (старый), а у сцены партии своя длительность — стоит",
+     KIE_MARKER, f"node {VIDEO_JS} project.json --provider api --only S01,S02", (6, {"S02": 10}), 2,
+     "своя длительность", True, "Bash"),
+    ("маркер без durations, своя длительность только у сцены вне --only — проходит",
+     KIE_MARKER, f"node {VIDEO_JS} project.json --provider api --only S01,S02", (6, {"S03": 10}), 0, "",
+     False, "Bash"),
 ]
 
 KONFIG = None
@@ -514,10 +531,13 @@ def main():
         kie.mkdir()
         k_marker = kie / ".gates" / "preflight-ok.json"
         for beschreibung, mk, kommando, dauer, erwartet, fragment, bleibt, werkzeug in KIE_FAELLE:
+            video_dauer, szenen_dauer = dauer if isinstance(dauer, tuple) else (dauer, {})
             (kie / "project.json").write_text(json.dumps({
                 "project": "kie-selbsttest",
-                "video": {"provider": "bridge", "model": "grok-imagine/image-to-video", "duration": dauer},
-                "scenes": [{"id": f"S0{i}", "block": 1} for i in range(1, 5)],
+                "video": {"provider": "bridge", "model": "grok-imagine/image-to-video", "duration": video_dauer},
+                "scenes": [dict({"id": f"S0{i}", "block": 1}, **({"duration": szenen_dauer[f"S0{i}"]}
+                                                                 if f"S0{i}" in szenen_dauer else {}))
+                           for i in range(1, 5)],
             }), encoding="utf-8")
             k_marker.unlink(missing_ok=True)
             if mk is not None:

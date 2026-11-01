@@ -123,10 +123,18 @@ def grok_state(cfg):
         "reset": block,
     }
 
-def project_yield(pdir):
-    """Что получено за деньги: принятые клипы и секунды в сборке."""
+def project_yield(pdir, cfg=None):
+    """Что получено за деньги: принятые клипы и секунды в сборке.
+
+    accepted_lengths — длины файлов принятых клипов (с), если cfg даёт ffmpeg и каждый принятый вердикт
+    назван (`clip`) и читается; иначе None, и секунды считаются как клипы × video.duration проекта.
+    01.11.2026 в <проект> планы заказывались на 7, 10 и 6 с при общей длительности проекта 6 с:
+    отчёт писал «18 с принятых», а в файлах 23,12 с.
+    superseded — ролики прежних съёмок, отложенные в clips/_takes/<версия>/: их вердикты лежат там же и
+    в долю брака по вердиктам не попадают."""
     pdir = Path(pdir)
     accepted = rejected = 0
+    accepted_names = []
     for vp in (lib.verdicts_path(pdir),):
         if vp.exists():
             try:
@@ -134,8 +142,24 @@ def project_yield(pdir):
                     verdict = str(v.get("verdict", ""))
                     accepted += verdict == "accept"
                     rejected += verdict == "reject"
+                    if verdict == "accept" and v.get("clip"):
+                        accepted_names.append(str(v["clip"]))
             except Exception:
                 pass
+    lengths = None
+    names = list(dict.fromkeys(accepted_names))
+    if cfg and cfg.get("ffmpeg") and accepted and len(names) == accepted:
+        got = []
+        for n in names:
+            p = pdir / "clips" / n
+            info = lib.probe_clip(cfg["ffmpeg"], p) if p.exists() else None
+            if not info or not info.get("duration"):
+                got = None
+                break
+            got.append(float(info["duration"]))
+        lengths = got
+    takes_dir = pdir / "clips" / "_takes"
+    superseded = len(list(takes_dir.glob("*/S*.mp4"))) if takes_dir.exists() else 0
     clips = len(list((pdir / "clips").glob("S*.mp4"))) if (pdir / "clips").exists() else 0
     frames = len(list((pdir / "frames").glob("*.png"))) if (pdir / "frames").exists() else 0
     seconds = None
@@ -146,7 +170,8 @@ def project_yield(pdir):
         except Exception:
             pass
     return {"accepted": accepted, "rejected": rejected, "clips": clips,
-            "frames": frames, "target_seconds": seconds}
+            "frames": frames, "target_seconds": seconds,
+            "accepted_lengths": lengths, "accepted_names": names, "superseded": superseded}
 
 def cmd_snapshot(args, cfg):
     bal, err = kie_balance(cfg)
@@ -197,6 +222,57 @@ def norm_key(raw):
     return cand
 
 
+def parse_seconds(text, items):
+    """--seconds: «6» (все ролики партии по 6 с) или «7,10,6» (секунды каждого ролика, по порядку).
+
+    Возвращает (секунды каждого ролика или None, если --seconds не задан; items). Список задаёт число роликов:
+    --items можно не писать, а если написан, обязан совпасть (01.11.2026: цепочка планов 7, 10 и 6 с пишется
+    одной записью, а не тремя)."""
+    if text in (None, ""):
+        return None, items
+    try:
+        each = [float(x) for x in str(text).split(",") if x.strip()]
+    except ValueError:
+        lib.fail(f"--seconds «{text}»: нужны секунды одного ролика («6») или список по роликам («7,10,6»)")
+    if not each or any(x <= 0 for x in each):
+        lib.fail(f"--seconds «{text}»: секунды должны быть больше нуля")
+    if len(each) > 1:
+        if items is not None and items != len(each):
+            lib.fail(f"--seconds назвал {len(each)} роликов ({text}), а --items {items}: число должно совпасть")
+        return each, len(each)
+    return each * (items or 1), items
+
+
+def price_divergence(cfg, model, durations, spent):
+    """Предупреждение, если записанный расход расходится с таблицей цен больше чем на 20 %, иначе None.
+
+    durations — секунды каждого ролика партии. Книга только дописывается, поправить запись нельзя.
+    01.11.2026 в <проект> партию из роликов по 10 с записали с --seconds 20 (параметр — секунды
+    ОДНОГО ролика): цена секунды вышла 2,25 кр./с при таблице 4,50, и сырая секунда в report стала врать
+    навсегда. Сверка стоит копейки, а расхождение честной записи (цена модели сменилась, часть задач
+    вернули) её не ломает: это предупреждение, не стоп."""
+    expected, tab = 0.0, None
+    for d in durations:
+        try:
+            tab = motion_prices.lookup(cfg, model, d)
+        except motion_prices.NoPrice:
+            return None
+        if not tab or not tab["credits_per_clip"]:
+            return None
+        expected += tab["credits_per_clip"]
+    if not durations or abs(spent - expected) / expected <= 0.20:
+        return None
+    implied = spent / sum(durations)
+    per_sec = f"{tab['credits_per_sec']:.2f} кр./с" if tab["credits_per_sec"] else "цена за ролик"
+    what = (f"по {durations[0]:g} с" if len(set(durations)) == 1
+            else f"({' + '.join(f'{d:g}' for d in durations)} с)")
+    return (f"ВНИМАНИЕ: {spent:g} кр. на {len(durations)} шт. {what} = {implied:.2f} кр./с, а по таблице цен {model} "
+            f"{per_sec} (ждали ≈{expected:.0f} кр.). Проверь --items (число роликов) и --seconds (секунды ОДНОГО "
+            f"ролика или список по роликам). Запись уже в книге, а книга только дописывается: если цифра неверна, "
+            f"назови это в --note следующей записи; если верна, цена модели сменилась — внеси её в motion_prices "
+            f"(config/paths.json).")
+
+
 def cmd_record(args, cfg):
     spent = None
     key, key_note = project_key(args.project)
@@ -209,11 +285,19 @@ def cmd_record(args, cfg):
     # считаются по grok_pct_per_send, как и считались.
     price = lib.grok_price(cfg)
     mode_key = price.key(args.send_mode)
-    append({"kind": "spend", "project": args.project or "", "stage": args.stage,
-            "items": args.items, "kie_before": args.before, "kie_after": args.after,
-            "kie_spent": spent, "grok_sends": args.sends,
-            "grok_mode": mode_key if args.sends else None,
-            "model": args.model, "clip_seconds": args.seconds, "note": args.note or ""})
+    each, args.items = parse_seconds(args.seconds, args.items)
+    # clip_seconds — средняя длина ролика партии (items × clip_seconds = секунд всего); при разных длинах
+    # сами длины лежат в seconds_each.
+    mean = (sum(each) / len(each)) if each else None
+    event = {"kind": "spend", "project": args.project or "", "stage": args.stage,
+             "items": args.items, "kie_before": args.before, "kie_after": args.after,
+             "kie_spent": spent, "grok_sends": args.sends,
+             "grok_mode": mode_key if args.sends else None,
+             "model": args.model, "clip_seconds": mean, "note": args.note or ""}
+    if each and len(set(each)) > 1:
+        event["seconds_each"] = each
+    append(event)
+    args.seconds = mean
     parts = [f"записано: {args.stage}" + (f" · проект {key}{key_note}" if key else " · БЕЗ ключа проекта")]
     if spent is not None:
         parts.append(f"{spent} кр. Kie на {args.items or '?'} шт.")
@@ -225,29 +309,68 @@ def cmd_record(args, cfg):
         parts.append(f"{args.sends} отправок Grok, режим {mode_key} "
                      f"(~{args.sends * price(args.send_mode):.1f}% квоты)")
     print(" · ".join(parts))
+    if spent is not None and args.model and args.items and each:
+        warn = price_divergence(cfg, args.model, each, spent)
+        if warn:
+            print(warn)
 
 def motion_accepted_line(cfg, d, y, project_dir):
     """R24 для движения: кредиты Kie на видео, делённые на секунды ПРИНЯТЫХ клипов.
 
     29.10.2026: Grok в Kie подорожал на 50%, а сырая секунда ($0,0225) втрое дешевле принятой
     ($0,051 при браке октября) — пока брак не посчитан в деньгах, экономика врёт в свою пользу.
-    Секунды принятого = принятые клипы × video.duration проекта; мост Kie-кредитов не тратит.
+    Секунды принятого = длины файлов принятых клипов (y["accepted_lengths"]); нет файлов или ffmpeg —
+    принятые клипы × video.duration проекта. Мост Kie-кредитов не тратит.
+
+    Вторая строка — деньги на непринятое: видео-расход минус то, что принятые секунды стоили бы по
+    таблице цен (config/paths.json → motion_prices, только цена за секунду). Вердикты брака не связаны
+    с расходом (отложенные съёмки уходят в clips/_takes вместе со своими вердиктами), поэтому «доля брака
+    по вердиктам» может быть 0 % при заметной потере: 01.11.2026 в <проект> 194 кр. на видео,
+    принятое стоило ~104 кр. по таблице.
     """
     video_kie = sum(v for k, v in d["stages"].items() if k in KIE_VIDEO_STAGES)
     if not video_kie:
         return None
     try:
         project = lib.read_json(lib.find_project_json(project_dir))
-        duration = float((project.get("video") or {}).get("duration") or 6)
+        video = project.get("video") or {}
+        duration = float(video.get("duration") or 6)
     except (Exception, SystemExit):
         return "    цена принятой секунды движения: не посчитать — в папке проекта нет project.json"
     if not y["accepted"]:
         return (f"    цена принятой секунды движения: принятых клипов нет, {video_kie:.0f} кр. Kie "
                 f"на видео пока без результата")
-    seconds = y["accepted"] * duration
+    lengths = y.get("accepted_lengths")
+    if lengths:
+        seconds = sum(lengths)
+        basis = f"{seconds:.1f} с принятых файлов: " + " + ".join(f"{x:.2f}" for x in lengths)
+    else:
+        # файлов нет: секунды по заказу; у сцены может быть своя длительность (scene.duration, 01.11.2026)
+        by_id = {s.get("id"): s for s in project.get("scenes") or []}
+        names = y.get("accepted_names") or []
+        own = [lib.scene_seconds(by_id.get(Path(n).stem), video) for n in names] if len(names) == y["accepted"] else []
+        if own and len(set(own)) > 1:
+            seconds = sum(own)
+            basis = f"{seconds:.0f} с принятых по заказу: " + " + ".join(f"{x:g}" for x in own)
+        else:
+            seconds = (own[0] * y["accepted"]) if own else y["accepted"] * duration
+            duration = own[0] if own else duration
+            basis = f"{seconds:.0f} с принятых: {y['accepted']} клипов по {duration:g} с"
     per = video_kie / seconds
-    return (f"    цена принятой секунды движения: {per:.2f} кр./с = ${per * motion_prices.usd_per_credit(cfg):.3f} "
-            f"({video_kie:.0f} кр. Kie на видео / {seconds:.0f} с принятых: {y['accepted']} клипов по {duration:g} с)")
+    line = (f"    цена принятой секунды движения: {per:.2f} кр./с = ${per * motion_prices.usd_per_credit(cfg):.3f} "
+            f"({video_kie:.0f} кр. Kie на видео / {basis})")
+    try:
+        tab = motion_prices.lookup(cfg, video.get("model"), duration)
+    except motion_prices.NoPrice:
+        tab = None
+    if tab and tab.get("credits_per_sec"):
+        paid = tab["credits_per_sec"] * seconds
+        extra = video_kie - paid
+        if extra >= 0.1 * video_kie:
+            line += (f"\n    на непринятое ≈ {extra:.0f} кр. ({extra / video_kie * 100:.0f}% видео-расхода): принятые секунды "
+                     f"стоили бы ≈ {paid:.0f} кр. по таблице ({tab['credits_per_sec']:g} кр./с), остальное ушло на "
+                     f"брак и отложенные съёмки; оценка по таблице, не по записям")
+    return line
 
 def cmd_report(args, cfg):
     events = load_events()
@@ -283,7 +406,7 @@ def cmd_report(args, cfg):
         if d["stages"]:
             print("    по этапам: " + ", ".join(f"{k} {v:.0f}" for k, v in d["stages"].items()))
         if args.project:
-            y = project_yield(args.project_dir or ".")
+            y = project_yield(args.project_dir or ".", cfg)
             print(f"    получено: принято {y['accepted']}, брак {y['rejected']}, "
                   f"кадров {y['frames']}, клипов {y['clips']}")
             # R24: делим на то, что ПРИНЯТО, а не на то, что сгенерировано.
@@ -293,7 +416,10 @@ def cmd_report(args, cfg):
                       f"(при {y['target_seconds']:.0f} с готового клипа)")
             if y["accepted"] + y["rejected"]:
                 waste = y["rejected"] / (y["accepted"] + y["rejected"])
-                print(f"    доля брака: {waste * 100:.0f}% — эти деньги оплачены и выброшены")
+                print(f"    доля брака по вердиктам панели: {waste * 100:.0f}% — эти деньги оплачены и выброшены")
+            if y["superseded"]:
+                print(f"    роликов прежних съёмок в clips/_takes: {y['superseded']}; их вердикты в долю брака "
+                      f"не входят, деньги за них видны в строке «на непринятое»")
             line = motion_accepted_line(cfg, d, y, args.project_dir or ".")
             if line:
                 print(line)
@@ -337,7 +463,9 @@ def main():
                    help="режим этих отправок: video | bild | agent (цены — config/paths.json)")
     r.add_argument("--model", default=None,
                    help="модель видео Kie партии (grok-imagine/image-to-video, veo3_lite…): для цены секунды по моделям")
-    r.add_argument("--seconds", type=float, default=None, help="секунд в одном ролике партии")
+    r.add_argument("--seconds", default=None,
+                   help="секунд в ОДНОМ ролике партии («6»); у роликов разной длины список по порядку («7,10,6»), "
+                        "тогда --items можно не писать")
     r.add_argument("--note", default=None)
 
     p = sub.add_parser("report", help="сводка расходов и единичная экономика")

@@ -20,7 +20,16 @@
 #    "refs": {"hero": "E:/refs/sheet.jpg"},                          # путь (будет залит в Kie) или https-ссылка
 #    "canon": {"must": ["..."], "neg": "...", "style": "..."},          # необязательно, поверх шаблона
 #    "scenes": [{"id": "S01", "motion": "...", "frame": "E:/refs/front.png"},                       # готовый кадр
-#               {"id": "S02", "scene": "...", "motion": "...", "refs": ["hero"], "ref_only": true}]}  # кадр с нуля
+#               {"id": "S02", "scene": "...", "motion": "...", "refs": ["hero"], "ref_only": true},  # кадр с нуля
+#               {"id": "S03", "motion": "...", "frame": "E:/refs/next.png", "duration": 10}]}  # свои секунды ролика
+# duration сцены (целые секунды) необязательна: нет — берётся video.duration. Цепочка планов 7, 10 и 6 с
+# (<проект>, 31.10.2026) заказывается так, а не одной общей длительностью.
+#
+# Заказ только из кадров (01.11.2026, раунд лица при смене героини): "frames_only": true на верхнем уровне заказа.
+# Все сцены тогда кадры-референсы (ref_only ставится сам, повторять не нужно), motion не нужен, видео не заказывается,
+# estimate печатает только цену кадров и budget.json не пишет. Дальше в тот же проект добавляются сцены с видео
+# (без ref_only), и он становится обычным заказом со сметой.
+#    {"name": "...", "slug": "...", "frames_only": true, "scenes": [{"id": "S01", "scene": "..."}, ...]}
 import argparse
 import base64
 import json
@@ -109,17 +118,30 @@ def cmd_init(args):
     vid = order.get("video") or {}
     dur = float(vid.get("duration") or 6)
     model = vid.get("model") or "grok-imagine/image-to-video"
-    # Заранее: цена модели и длительности должна быть в таблице, иначе смету потом не посчитать.
+    frames_only = bool(order.get("frames_only"))
+    if frames_only:
+        for s in scenes_in:
+            if s.get("ref_only") is False:
+                lib.fail(f"сцена {s.get('id') or '?'}: ref_only false в заказе frames_only — видео по такому заказу не снимается. "
+                         "Сцену с видео добавляют потом, в обычный заказ.")
+            s["ref_only"] = True
+    # Входы проверяются ДО заведения папки: проект, у которого нет текста движения или кадра, не создаётся.
+    # Текст движения нужен только снимаемой сцене: у кадра-референса ролика нет (01.11.2026).
+    for s in scenes_in:
+        if not s.get("id") or (not s.get("ref_only") and not (s.get("motion") or "").strip()):
+            lib.fail(f"сцена {s.get('id') or '?'}: нужны id и motion")
+        if s.get("duration") is not None and lib.duration_problem(s["duration"]):
+            lib.fail(f"сцена {s['id']}: duration {lib.duration_problem(s['duration'])}")
+    # Заранее: цена модели и каждой длительности (проекта и сцен) должна быть в таблице, иначе смету потом не посчитать.
+    scene_durs = {float(s["duration"]) for s in scenes_in if s.get("duration") is not None and not s.get("ref_only")}
     try:
-        if motion_prices.lookup(cfg, model, dur) is None:
-            lib.fail(f"модели {model} нет в motion_prices (config/paths.json): цену не посчитать")
+        for d in sorted({dur} | scene_durs):
+            if motion_prices.lookup(cfg, model, d) is None:
+                lib.fail(f"модели {model} нет в motion_prices (config/paths.json): цену не посчитать")
     except motion_prices.NoPrice as e:
         lib.fail(str(e))
 
-    # Входы проверяются ДО заведения папки: проект, у которого нет текста движения или кадра, не создаётся.
     for s in scenes_in:
-        if not s.get("id") or not (s.get("motion") or "").strip():
-            lib.fail(f"сцена {s.get('id') or '?'}: нужны id и motion")
         if s.get("frame"):
             fp = Path(s["frame"]) if Path(s["frame"]).is_absolute() else base / s["frame"]
             if not fp.exists():
@@ -158,10 +180,13 @@ def cmd_init(args):
     scenes = []
     for s in scenes_in:
         sid = s.get("id")
-        if not sid or not (s.get("motion") or "").strip():
+        if not sid or (not s.get("ref_only") and not (s.get("motion") or "").strip()):
             lib.fail(f"сцена {sid or '?'}: нужны id и motion")
-        sc = {"id": sid, "block": 1, "t": [0, dur], "cut": 0, "enabled": True,
-              "refs": list(s.get("refs") or []), "scene": s.get("scene", ""), "motion": s["motion"].strip()}
+        sdur = float(s["duration"]) if s.get("duration") is not None else dur
+        sc = {"id": sid, "block": 1, "t": [0, sdur], "cut": 0, "enabled": True,
+              "refs": list(s.get("refs") or []), "scene": s.get("scene", ""), "motion": (s.get("motion") or "").strip()}
+        if s.get("duration") is not None:
+            sc["duration"] = int(s["duration"])
         for k in ("video_refs", "canon_mode", "style_override", "neg_add", "ref_only"):
             if s.get(k) is not None:
                 sc[k] = s[k]
@@ -175,15 +200,19 @@ def cmd_init(args):
     project["video"] = {"provider": "api", "resolution": vid.get("resolution") or "720p", "duration": dur,
                         "aspect_ratio": vid.get("aspect_ratio") or "9:16", "model": model,
                         "_comment": "быстрая полоса: только Kie; цена модели — motion_prices (config/paths.json)"}
-    project["song"] = {"file": "", "duration": round(dur * len(scenes), 2),
+    project["song"] = {"file": "", "duration": round(sum(sc["t"][1] for sc in scenes), 2),
                        "_comment": "заказ без трека (быстрая полоса): сетки такта нет, плотность и шот-лист не применяются"}
     project["order"] = {"mode": "order", "created": date.today().isoformat(), "source": ofile.name,
                         "_comment": "gate_order.py заменяет гейты плотности и шот-листа; потолки order_max_* в config/paths.json"}
+    if frames_only:
+        project["order"]["frames_only"] = True
     lib.write_json(pjson, project)
 
     brief = pdir / "clip-memory" / "00-brief.md"
     brief.write_text(f"# Бриф · {name}\n\nЗаказ по готовым входам (быстрая полоса), файл заказа {ofile.name}. "
-                     f"Референсы и текст движения принёс Админ; ресёрча, сценария и раскадровки нет, это не полный клип.\n",
+                     f"Референсы и текст движения принёс Админ; ресёрча, сценария и раскадровки нет, это не полный клип.\n"
+                     + ("Заказ только из кадров (frames_only): видео не заказывается, это раунд лица или лист видов.\n"
+                        if frames_only else ""),
                      encoding="utf-8", newline="\n")
     clip_lib_append = pdir / "clip-memory" / "reports" / "decisions.jsonl"
     clip_lib_append.parent.mkdir(parents=True, exist_ok=True)
@@ -194,7 +223,9 @@ def cmd_init(args):
 
     print(f"── ЗАКАЗ · {slug} " + "─" * 24)
     print(f"  папка   : {pdir}")
-    print(f"  сцен    : {len(scenes)} · {model} · {dur:g} с · {project['video']['aspect_ratio']}")
+    own = [f"{sc['id']} {sc['duration']} с" for sc in scenes if sc.get("duration") is not None]
+    print(f"  сцен    : {len(scenes)} · {model} · {dur:g} с · {project['video']['aspect_ratio']}"
+          + (f" · свои длительности: {', '.join(own)}" if own else ""))
     for gate, extra in (("gate_order.py", []), ("gate_prompts.py", [])):
         rr = subprocess.run([sys.executable, str(SCRIPTS / gate), "--project", str(pdir)] + extra,
                             capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -210,7 +241,10 @@ def cmd_init(args):
         print(f"    2. разбор каждого кадра: python clip_order.py review ...   (после того, как кадр посмотрен глазами)")
     else:
         print("    1. кадры уже есть: python clip_order.py sheet --project ... и посмотреть, затем review по каждому")
-    print(f"    3. смета: python clip_order.py estimate --project {_q(pdir)}   затем с --approve \"слова Админа\"")
+    if frames_only:
+        print(f"    3. цена кадров: python clip_order.py estimate --project {_q(pdir)}   (видео по заказу нет, --approve не нужен)")
+    else:
+        print(f"    3. смета: python clip_order.py estimate --project {_q(pdir)}   затем с --approve \"слова Админа\"")
     lib.ok(f"проект {slug} заведён; входы приняты gate_order, промпты gate_prompts.")
     return 0
 
@@ -236,6 +270,20 @@ def cmd_estimate(args):
     missing = [s["id"] for s in _enabled(project) if not (pdir / "frames" / f"{s['id']}.png").exists()]
     fc = float(cfg.get("kie_frame_credits", 6))
     print(f"── СМЕТА ЗАКАЗА · {project.get('project')} " + "─" * 14)
+    # Заказ только из кадров (раунд лица): видео нет, значит нет ни потолка, ни баланса-снимка, ни budget.json.
+    if (project.get("order") or {}).get("frames_only") and not _shoot_ids(project, None):
+        frames = [s["id"] for s in _enabled(project)]
+        print(f"  заказ только из кадров: видео не заказывается, сметы видео и budget.json нет ({len(frames)} кадров)")
+        if missing:
+            c = round(len(missing) * fc, 2)
+            print(f"  кадры, которых нет  : {', '.join(missing)} → {len(missing)} × {fc:g} = {c:g} кр. ≈ ${motion_prices.usd(cfg, c)}")
+            print(f"  Кадры: cd {_q(_pipeline(cfg))} && node frames.js --project {_q(pdir)} --dry   (вычитать промпты), затем без --dry")
+        else:
+            print(f"  кадры все на месте  : {', '.join(frames)}; генерировать нечего")
+            print(f"  Дальше: python clip_order.py sheet --project {_q(pdir)} и показать Админу лист; разбор — review по каждому")
+        if args.approve:
+            print("  --approve здесь не нужен и не записан: «да» на деньги спрашивается на смете видео, а видео в заказе нет")
+        return 0
     if missing:
         c = round(len(missing) * fc, 2)
         print(f"  кадры, которых нет  : {', '.join(missing)} → {len(missing)} × {fc:g} = {c:g} кр. ≈ ${motion_prices.usd(cfg, c)}")
@@ -246,10 +294,14 @@ def cmd_estimate(args):
     ids = _shoot_ids(project, args.only)
     if not ids:
         lib.fail("нет снимаемых сцен (все помечены ref_only)")
+    by_id = {s["id"]: s for s in project.get("scenes", [])}
+    durs = [lib.scene_seconds(by_id[i], video) for i in ids]
+    mixed = len(set(durs)) > 1
     try:
-        est = motion_cost.estimate(cfg, model, dur, len(ids), args.takes)
+        est = motion_cost.estimate_scenes(cfg, model, durs, args.takes)
     except motion_prices.NoPrice as e:
         lib.fail(str(e))
+    dur = durs[0] if not mixed else None       # одна длительность на все снимаемые сцены партии, иначе None
     names = {pdir.name, str(project.get("project") or ""), str(pdir)} - {""}
     import gate_preflight
     spent = gate_preflight.kie_spent_video(names)
@@ -260,9 +312,15 @@ def cmd_estimate(args):
                      f"{est['credits_one_take']}")
         ceiling = int(args.ceiling)
     bal, err = clip_ledger.kie_balance(cfg)
-    print(f"  снимаем             : {', '.join(ids)} · {model} · {dur:g} с")
-    print(f"  цена ролика         : {est['credits_per_clip']} кр. ≈ ${motion_prices.usd(cfg, est['credits_per_clip'])}  "
-          f"({est['price_status'] or 'без статуса'})")
+    if mixed:
+        print(f"  снимаем             : {', '.join(f'{i} {d:g} с' for i, d in zip(ids, durs))} · {model} · всего {sum(durs):g} с")
+        for d_, n_, c_ in est["groups"]:
+            print(f"  цена ролика {d_:g} с    : {c_} кр. ≈ ${motion_prices.usd(cfg, c_)}  × {n_}  "
+                  f"({est['price_status'] or 'без статуса'})")
+    else:
+        print(f"  снимаем             : {', '.join(ids)} · {model} · {dur:g} с")
+        print(f"  цена ролика         : {est['credits_per_clip']} кр. ≈ ${motion_prices.usd(cfg, est['credits_per_clip'])}  "
+              f"({est['price_status'] or 'без статуса'})")
     print(f"  одна съёмка сцен    : {est['credits_one_take']} кр. ≈ ${est['usd_one_take']}")
     print(f"  с дублями ×{est['takes_factor']:g}      : {est['credits_with_takes']} кр. ≈ ${est['usd_with_takes']}")
     print(f"  уже на видео (книга): {spent} кр.")
@@ -279,6 +337,8 @@ def cmd_estimate(args):
         lib.fail(f"баланс Kie не снят ({err}): смета без снимка баланса не пишется")
     block = {k: est[k] for k in ("model", "duration", "scenes", "takes_factor", "credits_per_clip", "credits_one_take",
                                  "usd_one_take", "usd_with_takes", "price_status", "price_source")}
+    if mixed:
+        block["durations"] = dict(zip(ids, durs))      # цена ролика у каждой сцены своя: credits_per_clip и duration пусты
     block["ceiling_credits"] = ceiling
     if est["credits_per_sec"] is not None:
         block["credits_per_sec"] = est["credits_per_sec"]
@@ -389,9 +449,11 @@ def check_clip(cfg, pdir, project, sid, path):
     справка здесь не отличает верный ролик от придуманного: решает глаз Админа."""
     import gate_conformance
     ff = cfg["ffmpeg"]
-    probs = lib.format_problems(project.get("video") or {}, lib.probe_clip(ff, path))
-    notes = []
     sc = next((s for s in project.get("scenes") or [] if s.get("id") == sid), {})
+    video = dict(project.get("video") or {})
+    video["duration"] = lib.scene_seconds(sc, video)      # у сцены своя длительность (scene.duration) или общая
+    probs = lib.format_problems(video, lib.probe_clip(ff, path))
+    notes = []
     multi = bool(sc.get("video_refs"))
     frame = lib.frame_path(pdir, sid, project.get("project"))
     cands = ([(f"кадр сцены frames/{sid}.png", frame)] if frame else []) + (_ref_images(pdir, sc.get("video_refs")) if multi else [])
@@ -431,7 +493,9 @@ def cmd_check(args):
     for sid, path in files:
         probs, dist, notes = check_clip(cfg, pdir, project, sid, path)
         info = lib.probe_clip(cfg["ffmpeg"], path) or {}
-        head = f"{sid}: {info.get('width', '?')}x{info.get('height', '?')}, {info.get('duration') or 0:.2f} с, " \
+        sc = next((s for s in project.get("scenes") or [] if s.get("id") == sid), {})
+        ordered = lib.scene_seconds(sc, project.get("video"))
+        head = f"{sid}: {info.get('width', '?')}x{info.get('height', '?')}, {info.get('duration') or 0:.2f} с (заказано {ordered:g}), " \
                f"звук {'есть' if info.get('audio') else 'нет'}, первый кадр dist {dist if dist is not None else '?'}"
         if probs:
             bad += 1

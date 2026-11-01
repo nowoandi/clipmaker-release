@@ -486,8 +486,33 @@ def probe_clip(ffmpeg, path):
     return {"width": int(wh.group(1)), "height": int(wh.group(2)), "duration": secs, "audio": "Audio:" in txt}
 
 
+def scene_seconds(scene, video):
+    """Секунды ролика сцены: scene.duration, иначе video.duration проекта, иначе 6 (так же решает video.js).
+
+    01.11.2026, <проект>: планы цепочки заказывались на 7, 10 и 6 с, а длительность в проекте была одна;
+    check останавливал каждый ролик, принимали с --ignore. Теперь у сцены может быть своя длительность, и
+    смета, предполёт, съёмка, check, потолок секунд и книга читают её через эту функцию."""
+    d = (scene or {}).get("duration")
+    if d in (None, "", 0):
+        d = (video or {}).get("duration")
+    return float(d or 6)
+
+
+def duration_problem(value):
+    """Претензия к scene.duration или None. Kie принимает целые секунды ('6', '10'); дробь и ноль — ошибка заказа."""
+    try:
+        d = float(value)
+    except (TypeError, ValueError):
+        return f"«{value}» — не число секунд"
+    if d != int(d) or d < 1:
+        return f"{value}: нужны целые секунды, не меньше 1"
+    return None
+
+
 def format_problems(video, info):
     """Претензии к готовому ролику против заказа в project.json → video (аспект, разрешение, длина).
+
+    video здесь — словарь заказа; для сцены со своей длительностью вызывающий подставляет её в video["duration"].
 
     30.10.2026 тестовый заказ получил 1280x720 вместо 9:16: расхождение вскрылось только потому, что
     ролик открыли ffmpeg-ом руками. Проверка стоит сразу после скачивания, а не в приёмке."""

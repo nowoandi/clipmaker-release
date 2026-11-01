@@ -15,7 +15,8 @@
 движения, шаги разработки до питча отменены, а деньги держат те же гейты. Порядок: `clip_order.py init` (gate_order вместо
 плотности и шот-листа, gate_prompts) → кадры → `review` по пяти видам → `estimate` и «да» заказчика (`--approve` пишет
 budget.json) → `gate_preflight.py` → съёмка → `check` (формат, первый кадр) → `accept` по слову заказчика.
-Потолки в `config/paths.json`: `order_max_scenes` 8, `order_max_seconds` 60 (считаются по снимаемым сценам), `order_max_ref_scenes` 12
+Потолки в `config/paths.json`: `order_max_scenes` 8, `order_max_seconds` 60 (считаются по снимаемым сценам; секунды — сумма
+длительностей сцен: у сцены может быть своя `duration`, иначе `video.duration`), `order_max_ref_scenes` 12
 (кадры-референсы `ref_only`, видео по ним не заказывается). Проект с настоящим шот-листом гейт не принимает.
 Контракт отчётов — `shared/decision-contract.md`. Память — `shared/memory-protocol.md`.
 

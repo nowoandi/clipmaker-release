@@ -107,6 +107,22 @@ def kie_price_per_sec(video, budget, table=None):
         return None, float(video["cost_hint"]), "project.json → video.cost_hint (цена ролика)"
     return None, None, ""
 
+def scene_clip_cost(cfg, model, pps, per_clip, duration, d):
+    """Цена ролика длительностью d секунд или None, если её нечем назвать.
+
+    Цена секунды умножается на d. У модели с ценой за ролик (Veo, Omni) берётся запись таблицы для d. Цена ролика
+    из cost_hint или сметы относится только к длительности проекта и для другой длительности не годится."""
+    if pps:
+        return round(pps * float(d), 2)
+    try:
+        t = motion_prices.lookup(cfg, model, d) if model else None
+    except motion_prices.NoPrice:
+        t = None
+    if t and t["credits_per_sec"] is None:
+        return float(t["credits_per_clip"])
+    return per_clip if float(d) == float(duration) else None
+
+
 def kie_spent_video(names):
     """Сколько кредитов Kie книга уже записала на видео этого проекта."""
     total = 0.0
@@ -162,6 +178,18 @@ def kie_preflight(args, cfg, pdir, pjson, project):
     pps, per_clip, price_src = kie_price_per_sec(video, budget, table)
     clip_cost = round(pps * float(duration), 2) if pps else per_clip
     batch_cost = round(len(scenes) * retries * clip_cost, 2) if clip_cost else None
+    # У сцены может быть своя длительность (scene.duration, 01.11.2026): партия считается по каждой сцене.
+    by_id = {s.get("id"): s for s in project.get("scenes", [])}
+    try:
+        scene_dur = {sid: lib.scene_seconds(by_id.get(sid), video) for sid in scenes}
+    except (TypeError, ValueError) as e:
+        lib.fail(f"в project.json у сцены duration не число секунд ({e}): цену партии не посчитать.")
+    mixed = any(d != float(duration) for d in scene_dur.values())
+    scene_cost = {}
+    if mixed and clip_cost:
+        scene_cost = {sid: scene_clip_cost(cfg, model, pps, per_clip, duration, d) for sid, d in scene_dur.items()}
+        batch_cost = (None if None in scene_cost.values()
+                      else round(retries * sum(scene_cost.values()), 2))
 
     def usd(credits):
         return f"≈ ${motion_prices.usd(cfg, credits)}"
@@ -175,9 +203,13 @@ def kie_preflight(args, cfg, pdir, pjson, project):
           + ("" if only else "  — без --only: все включённые сцены" + (f" блока {args.block}" if args.block else "")))
     print(f"  цена                : " + (f"{pps} кр./с ({price_src}) → {clip_cost} кр. за ролик" if pps
                                        else f"{per_clip} кр. за ролик ({price_src})" if per_clip else "НЕТ"))
+    if mixed:
+        print(f"  длительности сцен   : " + ", ".join(f"{sid} {d:g} с" for sid, d in scene_dur.items())
+              + f"  (scene.duration; у остальных video.duration {float(duration):g} с)")
     if batch_cost is not None:
         print(f"  партия              : до {batch_cost} кр. {usd(batch_cost)} "
-              f"({len(scenes)} × {retries} попытка × {clip_cost})")
+              + (f"({' + '.join(f'{c:g}' for c in scene_cost.values())} кр. × {retries} попытка)" if mixed
+                 else f"({len(scenes)} × {retries} попытка × {clip_cost})"))
     # Смета или проект называют одну цену, таблица — другую: прайс Kie меняется (Grok с июля
     # по октябрь 2026 вырос с 18 до 27 кр. за ролик 6 с), и устаревшая смета молча занижает партию.
     if table and clip_cost and not price_src.startswith("config/paths.json") \
@@ -226,6 +258,11 @@ def kie_preflight(args, cfg, pdir, pjson, project):
                  + "цена ролика неизвестна: нет ни video.cost_per_sec в project.json, ни "
                    "motion.credits_per_sec в budget.json, ни записи модели в motion_prices "
                    "(config/paths.json), ни video.cost_hint. Без цены партию не посчитать.")
+    if mixed and batch_cost is None:
+        bad = sorted({d for sid, d in scene_dur.items() if scene_cost.get(sid) is None})
+        lib.fail(f"цена ролика неизвестна для длительностей {', '.join(f'{d:g}' for d in bad)} с: цена ролика из "
+                 f"cost_hint или сметы относится только к video.duration. Нужна цена секунды (video.cost_per_sec, "
+                 f"budget.json → motion.credits_per_sec) или запись модели в motion_prices с этой длительностью.")
     if price_src.startswith("project.json → video.cost_hint"):
         print(f"  ВНИМАНИЕ: cost_hint — цена ролика, а не секунды. Сменится video.duration — смета "
               f"соврёт молча. Надёжнее запись модели в motion_prices или video.cost_per_sec.")
@@ -274,6 +311,7 @@ def kie_preflight(args, cfg, pdir, pjson, project):
         "block": args.block or 0,
         "model": model,
         "duration": duration,       # сменится до запуска — хук партию не пустит
+        "durations": scene_dur,     # секунды каждой сцены партии (scene.duration или общая): сменится — хук не пустит
         "credits_per_clip": clip_cost,
         "batch_credits": batch_cost,
         "ceiling_credits": ceiling,

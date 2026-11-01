@@ -866,6 +866,48 @@ def ledger_checks():
             rec("record с --model и --seconds: поля в книге; 108 кр. на 4 ролика по 6 с = 4,50 кр./с",
                 code == 0 and bool(ev) and ev[-1].get("model") == g and ev[-1].get("clip_seconds") == 6.0
                 and ev[-1].get("kie_spent") == 108.0 and "4.50 кр./с" in out, out)
+            rec("record: цена секунды по таблице (4,50) — предупреждения нет",
+                code == 0 and "ВНИМАНИЕ" not in out, out)
+            # 01.11.2026: --seconds 20 вместо 10 (секунды ОДНОГО ролика) дало в книге 2,25 кр./с при таблице 4,50.
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "1000", "--after", "910",
+                            "--items", "2", "--model", g, "--seconds", "20")
+            rec("record: 90 кр. на 2 ролика, --seconds 20 — подразумеваемые 2,25 кр./с против таблицы 4,50: ВНИМАНИЕ, запись сделана",
+                code == 0 and "ВНИМАНИЕ" in out and "2.25 кр./с" in out and "4.50 кр./с" in out
+                and clip_ledger.load_events()[-1].get("clip_seconds") == 20.0, out)
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "910", "--after", "862",
+                            "--items", "2", "--model", g, "--seconds", "6")
+            rec("record: 48 кр. на 2 ролика по 6 с = 4,00 кр./с (−11 % к таблице) — в пределах 20 %, без предупреждения",
+                code == 0 and "ВНИМАНИЕ" not in out, out)
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "862", "--after", "800",
+                            "--items", "2", "--model", "unknown/model", "--seconds", "6")
+            rec("record: модели нет в таблице цен — сверять не с чем, предупреждения нет",
+                code == 0 and "ВНИМАНИЕ" not in out, out)
+            # scene.duration (01.11.2026): цепочка планов пишется одной записью, секунды каждого ролика списком.
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "800", "--after", "696.5",
+                            "--model", g, "--seconds", "7,10,6")
+            ev = clip_ledger.load_events()[-1]
+            rec("record --seconds 7,10,6: 103,5 кр. = 23 с × 4,50; --items не нужен (3), секунды каждого лежат в книге, предупреждения нет",
+                code == 0 and "ВНИМАНИЕ" not in out and "4.50 кр./с" in out and ev.get("items") == 3
+                and ev.get("seconds_each") == [7.0, 10.0, 6.0] and ev.get("kie_spent") == 103.5, out)
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "696.5", "--after", "646.5",
+                            "--model", g, "--seconds", "7,10,6")
+            rec("record --seconds 7,10,6: 50 кр. вместо 103,5 — ВНИМАНИЕ с перечислением секунд",
+                code == 0 and "ВНИМАНИЕ" in out and "7 + 10 + 6" in out, out)
+            code, out = run("record", "--project", "pW", "--stage", "shoot", "--before", "646.5", "--after", "600",
+                            "--items", "2", "--seconds", "7,10,6")
+            rec("record: список секунд из трёх роликов при --items 2 — отказ, запись не сделана",
+                code != 0 and "число должно совпасть" in out, out)
+
+            pdir5 = root / "pW3"
+            lib.write_json(pdir5 / "project.json", {"project": "pW3", "video": {"model": g, "duration": 6}, "scenes": [
+                {"id": "S01", "duration": 7}, {"id": "S02", "duration": 10}]})
+            lib.write_json(lib.verdicts_path(pdir5), [{"clip": "S01.mp4", "verdict": "accept"},
+                                                      {"clip": "S02.mp4", "verdict": "accept"}])
+            run("record", "--project", "pW3", "--stage", "shoot", "--before", "1000", "--after", "923.5",
+                "--model", g, "--seconds", "7,10")
+            code, out = run("report", "--project", "pW3", "--project-dir", str(pdir5))
+            rec("report без файлов роликов: секунды принятого по заказу сцен (7 + 10 = 17 с), а не 2 × общая 6 с; цена 4,50 кр./с",
+                code == 0 and "17 с принятых по заказу: 7 + 10" in out and "4.50 кр./с = $0.022" in out, out)
             run("record", "--project", "pL", "--stage", "shoot", "--before", "892", "--after", "838",
                 "--items", "2", "--model", g, "--seconds", "6")
             code, out = run("report", "--project", "pL", "--project-dir", str(pdir))
@@ -886,6 +928,29 @@ def ledger_checks():
             code, out = run("report", "--project", "pN", "--project-dir", str(pdir3))
             rec("report: видео Kie не тратилось (только якоря) — строки про принятую секунду движения нет",
                 code == 0 and "цена принятой секунды движения" not in out, out)
+
+            # 01.11.2026, <проект>: планы 7 и 10 с при общей длительности проекта 6 с; v1 отложена в _takes.
+            ff = lib.load_config().get("ffmpeg")
+            if ff and Path(ff).exists():
+                pdir4 = root / "pW2"
+                lib.write_json(pdir4 / "project.json", {"project": "pW2", "video": {"model": g, "duration": 6}, "scenes": []})
+                for name, secs in (("S01", 7), ("S02", 10)):
+                    for folder in (pdir4 / "clips", pdir4 / "clips" / "_takes" / "v1"):
+                        folder.mkdir(parents=True, exist_ok=True)
+                        subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                                        f"testsrc2=s=64x64:r=5:d={secs}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                        str(folder / f"{name}.mp4")], capture_output=True)
+                lib.write_json(lib.verdicts_path(pdir4), [{"clip": "S01.mp4", "verdict": "accept"},
+                                                          {"clip": "S02.mp4", "verdict": "accept"}])
+                run("record", "--project", "pW2", "--stage", "shoot", "--before", "1000", "--after", "800",
+                    "--items", "4", "--model", g, "--seconds", "10")
+                code, out = run("report", "--project", "pW2", "--project-dir", str(pdir4))
+                rec("report: секунды принятого — длины файлов (7 + 10 с), а не 2 клипа × 6 с общей длительности проекта",
+                    code == 0 and "с принятых файлов: 7.0" in out and "10.0" in out and "клипов по 6 с" not in out, out)
+                rec("report: 200 кр. на видео при ≈17 принятых секундах (≈76 кр. по таблице) — рядом с «брака 0 %» строка «на непринятое ≈ 12x кр.»",
+                    "доля брака по вердиктам панели: 0%" in out and "на непринятое ≈ 12" in out, out)
+                rec("report: отложенные съёмки из clips/_takes видны (2 ролика), вердикты по ним в долю брака не входят",
+                    "роликов прежних съёмок в clips/_takes: 2" in out, out)
         finally:
             if env_old is None:
                 os.environ.pop("LOCALAPPDATA", None)
@@ -1921,6 +1986,25 @@ def order_checks(ffmpeg):
             rec("gate_order: все сцены ref_only — снимать нечего, претензия",
                 "нет снимаемых сцен" in probs_g(mix(0, 3)))
 
+            # 01.11.2026, раунд лица (<проект>): 4 портрета по 6 кр., видео нет. Без признака frames_only
+            # заказ из одних кадров по-прежнему претензия (забытый ref_only не должен молча стать заказом без видео).
+            def only_frames(mut):
+                def m(p):
+                    mix(0, 4)(p)
+                    p["order"]["frames_only"] = True
+                    for s in p["scenes"]:
+                        s["motion"] = ""
+                    mut(p)
+                return m
+
+            rec("gate_order: frames_only и одни кадры — нет претензии «нет снимаемых сцен»; у ref_only текст движения не нужен",
+                probs_g(only_frames(lambda p: None)) == "")
+            rec("gate_order: frames_only не пускает лишнего — 13 кадров всё равно упираются в order_max_ref_scenes",
+                "order_max_ref_scenes" in probs_g(lambda p: (mix(0, 13)(p), p["order"].update(frames_only=True))))
+            rec("gate_order: снимаемая сцена без текста движения — претензия и при frames_only (освобождение только у ref_only)",
+                "нет текста движения" in probs_g(lambda p: (mix(1, 2)(p), p["order"].update(frames_only=True),
+                                                            p["scenes"][0].update(motion=""))))
+
             # смета: кадра S02 ещё нет
             code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pa))
             rec("estimate: кадров не хватает — печатает цену кадров (1 × 6 кр.), смета видео после них, budget.json не пишется",
@@ -1966,6 +2050,107 @@ def order_checks(ffmpeg):
                                "--only", "S01")
             rec("предполёт без «да» Админа на смету: нет budget.json — стоп (деньги без согласия не тратятся)",
                 code != 0 and lib.read_marker(pc, "preflight-ok.json", 30) is None, out)
+
+            # scene.duration (01.11.2026, <проект>): планы цепочки заказывались на 7, 10 и 6 с при одной общей
+            # длительности проекта; check останавливал каждый ролик, принимали с --ignore. Теперь секунды у сцены свои.
+            def chain(*ds):
+                def mut(p):
+                    p["video"]["duration"] = 6
+                    p["scenes"] = [{"id": f"S{i:02d}", "block": 1, "enabled": True, "refs": ["hero"], "scene": scene2,
+                                    "motion": motion1, "duration": d} for i, d in enumerate(ds, 1)]
+                return mut
+
+            rec("scene.duration: цепочка 7 + 10 + 6 = 23 с проходит потолок секунд; 30 + 20 + 20 = 70 с — претензия с перечислением",
+                "order_max" not in probs_g(chain(7, 10, 6))
+                and "order_max_seconds" in probs_g(chain(30, 20, 20)) and "30 + 20 + 20" in probs_g(chain(30, 20, 20)))
+            rec("scene.duration: 7,5 с и 0 с — претензия (нужны целые секунды), «семь» — тоже",
+                "целые секунды" in probs_g(chain(7.5, 6)) and "целые секунды" in probs_g(chain(0, 6))
+                and "не число" in probs_g(chain("семь", 6)))
+            rec("scene.duration: модель с ценой за ролик (veo3_lite только 8 с) и сцена на 7 с — претензия таблицы цен",
+                "motion_prices" in probs_g(lambda p: (chain(8, 7)(p), p["video"].update(model="veo3_lite")))
+                and "motion_prices" not in probs_g(lambda p: (chain(8, 8)(p), p["video"].update(model="veo3_lite"))))
+
+            run_py("clip_order.py", "init", "--order", order_file("ord-d", [
+                {"id": "S01", "motion": motion1, "frame": "f1.png", "refs": ["hero"], "duration": 7},
+                {"id": "S02", "motion": motion1, "frame": "f1.png", "refs": ["hero"], "duration": 10},
+                {"id": "S03", "motion": motion1, "frame": "f1.png", "refs": ["hero"]}]))
+            pd = root / "projects" / "ord-d"
+            ordd = pj(pd) if (pd / "project.json").exists() or list(pd.glob("project*.json")) else {}
+            ds = [s.get("duration") for s in ordd.get("scenes", [])]
+            rec("init со scene.duration: у S01 7, у S02 10, у S03 нет поля (общая 6); t сцен [0,7] [0,10] [0,6], длина заказа 23 с",
+                ds == [7, 10, None] and [s["t"][1] for s in ordd["scenes"]] == [7, 10, 6]
+                and ordd["song"]["duration"] == 23 and lib.read_marker(pd, "order-ok.json", 0)["seconds"] == 23,
+                str(ds))
+            code, out = run_py("clip_order.py", "init", "--order", order_file("ord-e", [
+                {"id": "S01", "motion": motion1, "frame": "f1.png", "refs": ["hero"], "duration": 7.5}]))
+            rec("init: duration 7,5 с — отказ до заведения папки", code != 0 and "целые секунды" in out
+                and not (root / "projects" / "ord-e").exists(), out)
+
+            # Заказ только из кадров (01.11.2026, раунд лица): 4 портрета без motion и без ref_only на сценах.
+            def frames_order(slug, scenes):
+                lib.write_json(root / f"{slug}.json", {"name": "Лицо " + slug, "slug": slug, "frames_only": True,
+                                                       "video": video, "scenes": scenes})
+                return str(root / f"{slug}.json")
+
+            portraits = [{"id": f"S0{i}", "scene": scene2} for i in range(1, 5)]
+            code, out = run_py("clip_order.py", "init", "--order", frames_order("ord-f", portraits))
+            pf = root / "projects" / "ord-f"
+            pjf = pj(pf) if list(pf.glob("project*.json")) else {"scenes": [], "order": {}}
+            mkf = lib.read_marker(pf, "order-ok.json", 0) or {}
+            rec("init frames_only: 4 портрета без motion заведены; все сцены ref_only, order.frames_only, маркер order-ok без видео",
+                code == 0 and [s.get("ref_only") for s in pjf["scenes"]] == [True] * 4
+                and pjf["order"].get("frames_only") is True and mkf.get("scenes") == 0 and mkf.get("seconds") == 0
+                and mkf.get("frames_only") is True and "только кадры" in out and "--approve не нужен" in out, out)
+
+            code, out = run_py("clip_order.py", "init", "--order", frames_order("ord-g", [
+                {"id": "S01", "scene": scene2}, {"id": "S02", "scene": scene2, "ref_only": False}]))
+            rec("init frames_only: сцена с ref_only false — отказ до заведения папки (видео по такому заказу не снимается)",
+                code != 0 and "frames_only" in out and not (root / "projects" / "ord-g").exists(), out)
+
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pf))
+            rec("estimate frames_only: кадров нет — 4 × 6 = 24 кр., про видео ни слова (ни потолка, ни баланса), budget.json не пишется",
+                code == 0 and "4 × 6 = 24 кр." in out and "только из кадров" in out and "потолок" not in out
+                and "баланс" not in out and not (pf / "clip-memory" / "reports" / "budget.json").exists(), out)
+
+            for i in range(1, 5):
+                tiny_png(pf / "frames" / f"S0{i}.png")
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pf), "--approve", "Да")
+            rec("estimate frames_only: кадры есть, --approve не пишет budget.json и говорит об этом, ошибки «нет снимаемых сцен» нет",
+                code == 0 and "генерировать нечего" in out and "--approve здесь не нужен" in out
+                and not (pf / "clip-memory" / "reports" / "budget.json").exists(), out)
+
+            if have_ff:
+                for sid in ("S01", "S02", "S03"):
+                    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                                    "testsrc2=s=720x1280:d=1", "-frames:v", "1", str(pd / "frames" / f"{sid}.png")],
+                                   capture_output=True)
+            code, out = inproc(clip_order.main, "clip_order.py", "estimate", "--project", str(pd), "--takes", "1",
+                               "--approve", "Да, заказывай цепочку")
+            b = lib.read_json(pd / "clip-memory" / "reports" / "budget.json") if code == 0 else {"motion": {}}
+            rec("estimate со scene.duration: 7 + 10 + 6 = 23 с × 4,5 = 103,5 кр., потолок 104; в budget.json секунды сцен, цены ролика нет",
+                code == 0 and "всего 23 с" in out and b["motion"].get("ceiling_credits") == 104
+                and b["motion"].get("durations") == {"S01": 7.0, "S02": 10.0, "S03": 6.0}
+                and b["motion"].get("credits_per_clip") is None and b["motion"].get("credits_per_sec") == 4.5, out)
+            for sid in ("S01", "S02", "S03"):
+                run_py("clip_order.py", "review", "--project", str(pd), "--scene", sid, *review_args)
+            code, out = inproc(gate_preflight.main, "gate_preflight.py", "--project", str(pd), "--provider", "api",
+                               "--only", "S01,S02,S03")
+            mkd = lib.read_marker(pd, "preflight-ok.json", 30) or {}
+            rec("предполёт со scene.duration: партия до 103,5 кр. (7 + 10 + 6 с × 4,5), в маркере секунды каждой сцены",
+                code == 0 and "до 103.5 кр." in out and mkd.get("durations") == {"S01": 7.0, "S02": 10.0, "S03": 6.0}, out)
+
+            if have_ff:
+                def mk_len(path, secs):
+                    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-i",
+                                    str(pd / "frames" / "S01.png"), "-t", str(secs), "-vf", "scale=720:1280",
+                                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], capture_output=True)
+                (pd / "clips").mkdir(exist_ok=True)
+                mk_len(pd / "clips" / "S01.mp4", 7)
+                mk_len(pd / "clips" / "S02.mp4", 7)
+                code, out = run_py("clip_order.py", "check", "--project", str(pd), "--only", "S01,S02")
+                rec("check со scene.duration: ролик 7 с годится для S01 (заказано 7), для S02 (заказано 10) — «длина»",
+                    code != 0 and "годится    S01" in out and "НЕ ГОДИТСЯ S02" in out and "при заказе 10 с" in out
+                    and "годится    S01: 720x1280, 7.0" in out, out)
 
             rec("format_problems: 1280x720 при заказе 9:16, короткая длина и верный ролик",
                 "формат" in " ".join(lib.format_problems(video, {"width": 1280, "height": 720, "duration": 6.0}))

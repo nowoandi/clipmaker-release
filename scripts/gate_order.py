@@ -14,6 +14,12 @@
 #
 # Чтобы не стать лазейкой для полного клипа в обход гейтов: потолки order_max_scenes и order_max_seconds
 # из config/paths.json, и проект с настоящим шот-листом (form не order) этот гейт не принимает.
+# Секунды потолка — сумма длительностей снимаемых сцен: у сцены своя duration (целые секунды) или общая video.duration.
+#
+# Заказ только из кадров (order.frames_only, 01.11.2026): раунд лица при смене героини — 3–4 портрета по 6 кр.,
+# видео не заказывается. Без признака «нет снимаемых сцен» остаётся претензией: заказ, у которого забыли снять
+# ref_only с единственной настоящей сцены, не должен молча стать заказом без видео. У ref_only-сцены текст движения
+# не обязателен: ролик по ней не снимается, и ему некуда ложиться.
 #
 #   python gate_order.py --project <папка>
 #
@@ -62,19 +68,34 @@ def problems_for(pdir, project, cfg):
     max_seconds = float(cfg.get("order_max_seconds", 60))
     max_ref_scenes = int(cfg.get("order_max_ref_scenes", 12))
     video = project.get("video") or {}
-    dur = float(video.get("duration") or 6)
+    # У снимаемой сцены может быть своя длительность (scene.duration, 01.11.2026: цепочка планов 7, 10 и 6 с):
+    # потолок секунд считает сумму длительностей, а не число сцен × одну длительность.
+    for s in shoot:
+        if s.get("duration") is not None:
+            bad = lib.duration_problem(s["duration"])
+            if bad:
+                probs.append(f"{s.get('id')}: duration {bad}")
+    try:
+        durs = [lib.scene_seconds(s, video) for s in shoot]
+    except (TypeError, ValueError):
+        durs = [6.0 for _ in shoot]            # нечитаемую длительность уже назвала претензия выше
+        probs.append(f"video.duration «{video.get('duration')}» — не число секунд")
+    total = sum(durs)
     # Потолки считают то, что снимается видео. Сцены ref_only — картинки-референсы (R39: лист видов, образец
     # костюма, пустое место), ролик по ним не заказывается (clip_order._shoot_ids их исключает), и 31.10.2026
     # <проект> (2 ролика по 10 с + 6 референсов) упёрся в «80 с при потолке 60». Референсам свой
     # потолок order_max_ref_scenes: кадр стоит денег, и полным клипом они не становятся, но безлимитными не будут.
     if not scenes:
         probs.append("нет ни одной включённой сцены")
-    elif not shoot:
-        probs.append("нет снимаемых сцен: все помечены ref_only, а по ним видео не заказывается")
+    elif not shoot and not order.get("frames_only"):
+        probs.append("нет снимаемых сцен: все помечены ref_only, а по ним видео не заказывается. Заказ только из кадров "
+                     "(раунд портретов) заводится признаком \"frames_only\": true в order.json")
     if len(shoot) > max_scenes:
         probs.append(f"снимаемых сцен {len(shoot)} при потолке {max_scenes} (order_max_scenes): столько заказывается полным путём")
-    if len(shoot) * dur > max_seconds:
-        probs.append(f"{len(shoot)} снимаемых сцен по {dur:g} с = {len(shoot) * dur:g} с при потолке {max_seconds:g} "
+    if total > max_seconds:
+        what = (f"{len(shoot)} снимаемых сцен по {durs[0]:g} с" if len(set(durs)) == 1
+                else f"{len(shoot)} снимаемых сцен ({' + '.join(f'{d:g}' for d in durs)} с)")
+        probs.append(f"{what} = {total:g} с при потолке {max_seconds:g} "
                      "(order_max_seconds): столько заказывается полным путём")
     if len(refs_only) > max_ref_scenes:
         probs.append(f"кадров-референсов (ref_only) {len(refs_only)} при потолке {max_ref_scenes} (order_max_ref_scenes)")
@@ -84,6 +105,17 @@ def problems_for(pdir, project, cfg):
                      "29.10.2026 включается только явно и только полным путём")
     if not video.get("model"):
         probs.append("нет video.model")
+    else:
+        # Цена каждой длительности должна быть в таблице: иначе смету не посчитать (модель с ценой за ролик —
+        # только перечисленные длительности).
+        import motion_prices
+        for d in sorted(set(durs)):
+            try:
+                if motion_prices.lookup(cfg, video["model"], d) is None:
+                    probs.append(f"модели {video['model']} нет в motion_prices (config/paths.json): цену не посчитать")
+                    break
+            except motion_prices.NoPrice as e:
+                probs.append(str(e))
     asp = video.get("aspect_ratio")
     if asp not in ORDER_ASPECTS:
         probs.append(f"video.aspect_ratio «{asp}»: допустимо {sorted(ORDER_ASPECTS)}")
@@ -99,7 +131,7 @@ def problems_for(pdir, project, cfg):
         if sid in seen:
             probs.append(f"{sid}: id повторяется")
         seen.add(sid)
-        if len((s.get("motion") or "").strip()) < MIN_TEXT:
+        if not s.get("ref_only") and len((s.get("motion") or "").strip()) < MIN_TEXT:
             probs.append(f"{sid}: нет текста движения (motion) — заказ без него не имеет предмета")
         frame_ready = (pdir / "frames" / f"{sid}.png").exists()
         if not frame_ready and len((s.get("scene") or "").strip()) < MIN_TEXT:
@@ -133,13 +165,19 @@ def main():
 
     scenes = [s for s in project.get("scenes", []) if s.get("enabled") is not False]
     shoot, refs_only = split_scenes(scenes)
-    dur = float((project.get("video") or {}).get("duration") or 6)
+    video = project.get("video") or {}
+    durs = [lib.scene_seconds(s, video) for s in shoot]
     note = "заказ по готовым входам: трека и раскадровки нет, плотность и шот-лист к предмету не относятся"
-    lib.write_marker(pdir, "order-ok.json", {"gate": "order", "scenes": len(shoot), "seconds": len(shoot) * dur,
-                                             "ref_scenes": len(refs_only)})
+    lib.write_marker(pdir, "order-ok.json", {"gate": "order", "scenes": len(shoot), "seconds": sum(durs),
+                                             "ref_scenes": len(refs_only), "frames_only": not shoot})
     lib.write_marker(pdir, "density-ok.json", {"gate": "order", "order": True, "reason": note})
     lib.write_marker(pdir, "script-ok.json", {"gate": "order", "order": True, "reason": note})
-    lib.ok(f"входы заказа приняты: {len(shoot)} снимаемых сцен по {dur:g} с"
+    if not shoot:
+        lib.ok(f"входы заказа приняты: только кадры, {len(refs_only)} кадров-референсов (frames_only), видео не заказывается. "
+               "Плотность и шот-лист заменены этим гейтом; промпты и разбор кадров стоят как стояли.")
+        return 0
+    how = (f"по {durs[0]:g} с" if len(set(durs)) == 1 else f"({' + '.join(f'{d:g}' for d in durs)} = {sum(durs):g} с)")
+    lib.ok(f"входы заказа приняты: {len(shoot)} снимаемых сцен {how}"
            + (f" и {len(refs_only)} кадров-референсов (ref_only, видео по ним не заказывается)" if refs_only else "")
            + ". Плотность и шот-лист заменены этим гейтом; промпты, разбор кадров и предполёт стоят как стояли.")
     return 0
