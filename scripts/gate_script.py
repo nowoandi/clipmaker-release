@@ -16,6 +16,10 @@
 #   8. развитие: второй припев не повторяет первый (R06);
 #   9. герой за четыре поля СТНЦ (script/hero.json) у narrative и hybrid — только предупреждение;
 #  10. регистр реальности: reality real | heightened | fantasy; не real — только с названным miracle.
+#  11. швы, состояния, направление и удар (R44, необязательные поля; нет поля — нет проверки):
+#      states → состояние есть у якоря в anchor-brief; joints → план есть, via и kind из словаря;
+#      dir из словаря; hit → событие есть и попадает в план (интервал по grid.beats[]).
+#      Предупреждают: смена состояния якоря без шва между появлениями, разворот направления без шва.
 #
 # «Одинаковая крупность через один» НЕ проверяется намеренно. Замер 10.10.2026 на шот-листе
 # Bravo (89 планов): по крупности 30% троек, по трём параметрам сразу — 17%. Для клипа это
@@ -49,6 +53,141 @@ REALITY = {"real", "heightened", "fantasy"}
 # требование не должно задним числом ломать пройденный проект.
 HERO_FIELDS = ("treasure", "secret", "flaw", "goal")
 HERO_FORMS = {"narrative", "hybrid"}
+
+# Швы и удары (R44, 0.8.59, shared/shotlist-contract.md → «Швы, состояния, удар»). Шов пишется вместе
+# со способом его получить: в AI-клипе «должно совпасть» без «как получим» остаётся пожеланием.
+JOINT_VIA = {"same_take", "frame_chain", "shared_ref", "cutaway", "words"}
+JOINT_KINDS = {"straight", "match", "smash", "jump", "pov", "whip"}
+DIRS = {"l2r", "r2l", "toward", "away", "static"}
+STATE_ID = __import__("re").compile(r"^[A-Za-z0-9_-]+$")
+
+def anchor_states(mem):
+    """{якорь: [id состояний]} из anchor-brief.json → anchors[].states (R39)."""
+    out = {}
+    brief = mem / "canon" / "anchor-brief.json"
+    if not brief.exists():
+        return out
+    try:
+        for a in (lib.read_json(brief).get("anchors") or []):
+            if isinstance(a, dict) and a.get("name") and isinstance(a.get("states"), list):
+                out[a["name"]] = [st.get("id") for st in a["states"] if isinstance(st, dict) and st.get("id")]
+    except Exception:
+        pass
+    return out
+
+def joints_and_hits(sl, shots, grid, window, mem, problems, warnings):
+    """Проверка 11 (R44). Срабатывает только на новых полях: старый шот-лист проходит как прежде."""
+    ids = [s.get("id") for s in shots]
+    idx = {sid: i for i, sid in enumerate(ids)}
+    all_ids = {s.get("id") for s in (sl.get("shots") or [])}
+    states_of = anchor_states(mem)
+
+    # Швы: одна запись на границу «after → следующий включённый план».
+    seams = set()
+    joints = sl.get("joints")
+    if joints is not None and not isinstance(joints, list):
+        problems.append("joints: ожидался список швов [{after, keep_ru, via}]")
+        joints = []
+    for j in joints or []:
+        if not isinstance(j, dict):
+            problems.append(f"joints: запись «{j}» — ожидался объект {{after, keep_ru, via}}")
+            continue
+        a = j.get("after")
+        tag = f"шов после {a}"
+        if a not in all_ids:
+            problems.append(f"{tag}: плана «{a}» нет в шот-листе")
+        elif a not in idx:
+            warnings.append(f"{tag}: план выключен — шов ни к чему не относится")
+        elif idx[a] == len(ids) - 1:
+            problems.append(f"{tag}: это последний план, шва после него нет")
+        else:
+            seams.add(idx[a])
+        if j.get("via") not in JOINT_VIA:
+            problems.append(f"{tag}: via «{j.get('via')}» — допустимо {sorted(JOINT_VIA)}. "
+                            f"Шов без способа получить его в генерации остаётся пожеланием")
+        if j.get("kind") is not None and j.get("kind") not in JOINT_KINDS:
+            problems.append(f"{tag}: kind «{j.get('kind')}» — допустимо {sorted(JOINT_KINDS)}")
+        if not str(j.get("keep_ru") or "").strip():
+            problems.append(f"{tag}: пустой keep_ru — не сказано, что обязано перейти через склейку")
+
+    def seam_between(i, k):
+        return any(i <= x < k for x in seams)
+
+    # Состояния якорей и направление на экране.
+    last_state = {}   # якорь → (индекс плана, конечное состояние)
+    prev_dir = None   # (индекс, dir)
+    for i, s in enumerate(shots):
+        sid = s.get("id") or "?"
+        st = s.get("states")
+        if st is not None:
+            if not isinstance(st, dict):
+                problems.append(f"{sid}: states — ожидался объект {{якорь: состояние}}")
+                st = {}
+            for anc, val in st.items():
+                parts = str(val).split(">")
+                if anc not in states_of:
+                    problems.append(f"{sid}: states.{anc} — у якоря нет списка states в anchor-brief (R39)")
+                    continue
+                for p in parts:
+                    if not STATE_ID.match(p):
+                        problems.append(f"{sid}: states.{anc} «{val}» — id состояния латиницей, переход «a>b»")
+                    elif p not in states_of[anc]:
+                        problems.append(f"{sid}: states.{anc} — у якоря нет состояния «{p}» "
+                                        f"(есть: {', '.join(states_of[anc]) or 'ни одного'})")
+                if anc not in (s.get("anchors") or []):
+                    warnings.append(f"{sid}: states.{anc} — якоря нет в anchors этого плана")
+                if anc in last_state:
+                    pi, pstate = last_state[anc]
+                    if parts[0] != pstate and not seam_between(pi, i):
+                        warnings.append(f"{sid}: {anc} меняет состояние {pstate} → {parts[0]} после "
+                                        f"{ids[pi]}, а шва между ними нет — где и как это получится?")
+                last_state[anc] = (i, parts[-1])
+        d = s.get("dir")
+        if d is not None:
+            if d not in DIRS:
+                problems.append(f"{sid}: dir «{d}» — допустимо {sorted(DIRS)}")
+            elif d in ("l2r", "r2l"):
+                if prev_dir and prev_dir[0] == i - 1 and {prev_dir[1], d} == {"l2r", "r2l"} \
+                        and not seam_between(i - 1, i):
+                    warnings.append(f"{sid}: движение развернулось ({prev_dir[1]} → {d}) без шва — "
+                                    f"зритель потеряет географию; нужен нейтральный план или шов")
+                prev_dir = (i, d)
+
+    # Удар: главное действие плана ложится на событие трека.
+    if not any(s.get("hit") is not None for s in shots):
+        return
+    events = {e.get("id"): e for e in (grid.get("events") or [])
+              if isinstance(e, dict) and e.get("id") is not None}
+    beat = float(grid.get("beat") or 0)
+    tol = max(0.15, beat / 4)
+    spans = lib.shot_spans(grid, shots, window)
+    for i, s in enumerate(shots):
+        h = s.get("hit")
+        if h is None:
+            continue
+        sid = s.get("id") or "?"
+        if isinstance(h, (int, float)) and not isinstance(h, bool):
+            t = float(h)
+        elif h in events:
+            try:
+                t = float(events[h]["t"])
+            except (KeyError, TypeError, ValueError):
+                problems.append(f"{sid}: событие «{h}» в grid.json без секунды t")
+                continue
+        else:
+            problems.append(f"{sid}: hit «{h}» — нет события с таким id в song/grid.json → events[] "
+                            f"(или секунда трека числом)")
+            continue
+        st_, en_, exact = spans[i]
+        off = 0.0 if st_ - tol <= t <= en_ + tol else min(abs(t - st_), abs(t - en_))
+        if off == 0.0:
+            continue
+        msg = (f"{sid}: удар {h} на {t:.2f} с вне плана {st_:.2f}–{en_:.2f} с "
+               f"(промах {off:.2f} с)")
+        if exact and beat and off > beat:
+            problems.append(msg + " — действие ляжет не на тот удар; поправить доли или hit")
+        else:
+            warnings.append(msg + (" — сетка неточная, проверить на слух" if not exact else ""))
 
 def known_anchors(pdir, mem):
     """Имена якорей: уже загруженные (canon.refs) плюс запланированные (anchor-brief)."""
@@ -249,6 +388,9 @@ def main():
                 f"сумма долей даёт {planned:.1f} с при {what} "
                 f"(расхождение {delta:+.1f} с, допуск ±{bar:.1f} с = один такт)"
             )
+
+    # 11. Швы, состояния, направление, удар (R44).
+    joints_and_hits(sl, shots, grid, window, mem, problems, warnings)
 
     extra = {"format": "hook", "window": [window["start"], window["end"]]} if window else {}
     _report(problems, warnings, pdir, len(shots), total_beats, extra)

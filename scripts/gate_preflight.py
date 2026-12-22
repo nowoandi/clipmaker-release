@@ -8,6 +8,7 @@
 #   python gate_preflight.py --project <папка> [--planned N] [--retries 1]
 #                            [--mode video|agent] [--allow-retries] [--force-estimate]
 #                            [--provider bridge|api [--provider-reason "почему"]] [--only S01,S02] [--block N]
+#                            [--new-take "причина"]
 #
 # --mode — чем пойдёт партия. Отправки стоят разного: видео ≈1,8% недельной
 # квоты, связка Agent ≈7% (lib.grok_price, замеры в config/paths.json). До
@@ -34,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clip_lib as lib
 import clip_ledger
+import kie_tasks
 import motion_prices
 
 def human_ms(ms):
@@ -78,7 +80,7 @@ def kie_selection(project, only, block):
         return picked, []
     return [sid for sid in picked if sid in only], [sid for sid in only if sid not in picked]
 
-def kie_price_per_sec(video, budget, table=None):
+def kie_price_per_sec(video, budget, table=None, motion=None, motion_key="motion"):
     """(кредитов за секунду или None, кредитов за ролик или None, откуда взято).
 
     Цена за секунду — главная: video.js берёт одну длительность на запуск
@@ -89,9 +91,9 @@ def kie_price_per_sec(video, budget, table=None):
     """
     if video.get("cost_per_sec"):
         return float(video["cost_per_sec"]), None, "project.json → video.cost_per_sec"
-    motion = budget.get("motion") or {}
+    motion = motion if motion is not None else (budget.get("motion") or {})
     if motion.get("credits_per_sec"):
-        return float(motion["credits_per_sec"]), None, "budget.json → motion.credits_per_sec"
+        return float(motion["credits_per_sec"]), None, f"budget.json → {motion_key}.credits_per_sec"
     # Смета 12.10.2026 держала цену в prices под именем модели. Берём, только если
     # такой ключ один: из двух цен выбирать — это уже догадка.
     keys = [k for k, v in (budget.get("prices") or {}).items()
@@ -107,7 +109,7 @@ def kie_price_per_sec(video, budget, table=None):
         return None, float(video["cost_hint"]), "project.json → video.cost_hint (цена ролика)"
     return None, None, ""
 
-def scene_clip_cost(cfg, model, pps, per_clip, duration, d):
+def scene_clip_cost(cfg, model, pps, per_clip, duration, d, resolution=None):
     """Цена ролика длительностью d секунд или None, если её нечем назвать.
 
     Цена секунды умножается на d. У модели с ценой за ролик (Veo, Omni) берётся запись таблицы для d. Цена ролика
@@ -115,7 +117,7 @@ def scene_clip_cost(cfg, model, pps, per_clip, duration, d):
     if pps:
         return round(pps * float(d), 2)
     try:
-        t = motion_prices.lookup(cfg, model, d) if model else None
+        t = motion_prices.lookup(cfg, model, d, resolution) if model else None
     except motion_prices.NoPrice:
         t = None
     if t and t["credits_per_sec"] is None:
@@ -123,15 +125,55 @@ def scene_clip_cost(cfg, model, pps, per_clip, duration, d):
     return per_clip if float(d) == float(duration) else None
 
 
-def kie_spent_video(names):
-    """Сколько кредитов Kie книга уже записала на видео этого проекта."""
+def kie_spent_video(names, model=None):
+    """Сколько кредитов Kie книга уже записала на видео этого проекта.
+
+    model — считать только записи этой модели (и старые записи без модели: их не отличить,
+    и лишний стоп безопаснее лишней партии). Нужен, когда у проекта две сметы видео
+    (budget.json → motion_models): потолок одной модели не платит за другую."""
     total = 0.0
     keys = {clip_ledger.norm_key(n) for n in names} - {""}
     for e in clip_ledger.load_events():
         if (e.get("kind") == "spend" and clip_ledger.norm_key(e.get("project")) in keys
-                and e.get("stage") in KIE_VIDEO_STAGES):
+                and e.get("stage") in KIE_VIDEO_STAGES
+                and (model is None or e.get("model") in (None, "", model))):
             total += float(e.get("kie_spent") or 0)
     return round(total, 2)
+
+def kie_spent_others(names, kb, bal):
+    """Что книга записала между снимком сметы и текущим балансом, кроме видео этого проекта.
+
+    Аккаунт Kie общий. 12.12.2026, «Lima»: со снимка баланс упал на 353,5, из них
+    205 — другие проекты, все записаны в книге; предполёт счёл их видео пробы и дал ложный стоп
+    (потолок пришлось обойти свежим снимком). Окно — по балансу записей (kie_before ≤ снимок,
+    kie_after ≥ текущий), а не по времени: у снимка сметы бывает только дата."""
+    keys = {clip_ledger.norm_key(n) for n in names} - {""}
+    total = 0.0
+    for e in clip_ledger.load_events():
+        if e.get("kind") != "spend":
+            continue
+        b, a = e.get("kie_before"), e.get("kie_after")
+        if not isinstance(b, (int, float)) or not isinstance(a, (int, float)):
+            continue
+        if b > kb + 0.01 or a < bal - 0.01:
+            continue
+        if clip_ledger.norm_key(e.get("project")) in keys and e.get("stage") in KIE_VIDEO_STAGES:
+            continue
+        total += float(e.get("kie_spent") or 0)
+    return round(total, 2)
+
+def motion_of(budget, model):
+    """(смета видео для модели, ключ, проект с двумя сметами).
+
+    budget.motion — смета основной модели. Вторая модель в том же проекте (проба другой модели,
+    12.12.2026: Grok 1.5 и HappyWan) пишется в budget.motion_models.<модель> со своим потолком;
+    тогда расход по книге считается по модели, а не весь видеорасход проекта."""
+    motion = budget.get("motion") or {}
+    extra = budget.get("motion_models") or {}
+    multi = bool(extra)
+    if model and model in extra and motion.get("model") != model:
+        return extra[model] or {}, f"motion_models.{model}", multi
+    return motion, "motion", multi
 
 def frames_gate(args, pdir, scenes, project):
     """Глаз оператора (0.8.28): видео — только с кадров, разобранных clip-guardian.
@@ -159,6 +201,9 @@ def kie_preflight(args, cfg, pdir, pjson, project):
     video = project.get("video") or {}
     model = video.get("model")
     duration = video.get("duration") or 6          # то же умолчание, что video.js:86
+    # 11.12.2026: у HappyWan цена секунды зависит от разрешения (480p 10, 720p 20, 1080p 40 кр.), а таблица
+    # знала одну. Цена таблицы берётся для разрешения проекта, чтобы сверка «проект против таблицы» не молчала.
+    resolution = video.get("resolution")
     budget_path = Path(pdir) / "clip-memory" / "reports" / "budget.json"
     budget = {}
     if budget_path.exists():
@@ -166,16 +211,16 @@ def kie_preflight(args, cfg, pdir, pjson, project):
             budget = lib.read_json(budget_path)
         except Exception as e:
             lib.fail(f"budget.json не читается ({type(e).__name__}: {e}). Без сметы потолка нет.")
-    motion = budget.get("motion") or {}
+    motion, motion_key, multi_model = motion_of(budget, model)
     only = [x.strip() for x in args.only.split(",") if x.strip()] if args.only else None
     scenes, unknown = kie_selection(project, only, args.block)
     retries = args.retries if args.retries is not None else cfg.get("default_retries", 1)
     batch_max = cfg.get("batch_max", 5)
     try:
-        table, table_err = (motion_prices.lookup(cfg, model, duration) if model else None), ""
+        table, table_err = (motion_prices.lookup(cfg, model, duration, resolution) if model else None), ""
     except motion_prices.NoPrice as e:
         table, table_err = None, str(e)
-    pps, per_clip, price_src = kie_price_per_sec(video, budget, table)
+    pps, per_clip, price_src = kie_price_per_sec(video, budget, table, motion, motion_key)
     clip_cost = round(pps * float(duration), 2) if pps else per_clip
     batch_cost = round(len(scenes) * retries * clip_cost, 2) if clip_cost else None
     # У сцены может быть своя длительность (scene.duration, 01.11.2026): партия считается по каждой сцене.
@@ -187,7 +232,8 @@ def kie_preflight(args, cfg, pdir, pjson, project):
     mixed = any(d != float(duration) for d in scene_dur.values())
     scene_cost = {}
     if mixed and clip_cost:
-        scene_cost = {sid: scene_clip_cost(cfg, model, pps, per_clip, duration, d) for sid, d in scene_dur.items()}
+        scene_cost = {sid: scene_clip_cost(cfg, model, pps, per_clip, duration, d, resolution)
+                      for sid, d in scene_dur.items()}
         batch_cost = (None if None in scene_cost.values()
                       else round(retries * sum(scene_cost.values()), 2))
 
@@ -195,10 +241,11 @@ def kie_preflight(args, cfg, pdir, pjson, project):
         return f"≈ ${motion_prices.usd(cfg, credits)}"
     ceiling = motion.get("ceiling_credits") or (motion.get("with_reserve") or {}).get("credits")
     names = {Path(pdir).name, str(project.get("project") or ""), str(pdir)} - {""}
-    spent = kie_spent_video(names)
+    spent = kie_spent_video(names, model if multi_model else None)
 
     print(f"  провайдер           : Kie API (кредиты). Квота моста Grok эту партию не касается")
-    print(f"  модель              : {model or '— нет в project.json'}, {duration} с на ролик")
+    print(f"  модель              : {model or '— нет в project.json'}, {duration} с на ролик"
+          + (f", {resolution}" if resolution else ""))
     print(f"  сцены партии        : {len(scenes)}" + (f"  ({', '.join(scenes)})" if scenes else "")
           + ("" if only else "  — без --only: все включённые сцены" + (f" блока {args.block}" if args.block else "")))
     print(f"  цена                : " + (f"{pps} кр./с ({price_src}) → {clip_cost} кр. за ролик" if pps
@@ -217,8 +264,8 @@ def kie_preflight(args, cfg, pdir, pjson, project):
         print(f"  ВНИМАНИЕ: {price_src} даёт {clip_cost} кр. за ролик, а таблица motion_prices "
               f"({table['status'] or 'без статуса'}) — {table['credits_per_clip']}. Цена расходится с таблицей: "
               f"смета устарела или таблица. Сверь с книгой (clip_ledger.py report).")
-    print(f"  потолок сметы       : " + (f"{ceiling} кр. {usd(ceiling)} (budget.json → motion)" if ceiling else "НЕТ"))
-    print(f"  по книге на видео   : {spent} кр. уже потрачено")
+    print(f"  потолок сметы       : " + (f"{ceiling} кр. {usd(ceiling)} (budget.json → {motion_key})" if ceiling else "НЕТ"))
+    print(f"  по книге на видео   : {spent} кр. уже потрачено" + (f" (модель {model})" if multi_model else ""))
 
     if not model:
         lib.fail("в project.json нет video.model: video.js отправит задачу с model=undefined.")
@@ -250,9 +297,27 @@ def kie_preflight(args, cfg, pdir, pjson, project):
         lib.fail("в смете generation_allowed = false.")
     if motion.get("model") and motion["model"] != model:
         lib.fail(f"смета посчитана для {motion['model']}, а project.json снимает {model}. "
-                 f"Другая модель — другая цена: нужна новая смета.")
+                 f"Другая модель — другая цена: нужна новая смета (вторая модель в том же проекте — "
+                 f"budget.json → motion_models.{model} со своим ceiling_credits).")
     if not ceiling:
         lib.fail("в budget.json нет потолка видео (motion.ceiling_credits). Без потолка не летим.")
+    # 27.11.2026, «Golf»: 71 ролик по 6 с при планах в 2,3 с — в монтаж шло 44% оплаченного.
+    # Короткими роликами снимаем только с явным словом Админа в смете (motion.short_takes_ok). R40.
+    enabled = [s for s in project.get("scenes", []) if s.get("enabled") is not False]
+    share = motion_prices.used_share(pdir, sum(lib.scene_seconds(s, video) for s in enabled))
+    share_msg = motion_prices.used_share_problem(cfg, share)
+    if share is not None:
+        print(f"  в монтаж идёт       : {share:.0%} оплаченных секунд одной съёмки")
+    if share_msg and not motion.get("short_takes_ok"):
+        lib.fail(share_msg + " Если короткие ролики — решение Админа, запиши его слова с датой в "
+                             "budget.json → motion.short_takes_ok.")
+    for d_ in sorted(set(scene_dur.values())):
+        long_msg = motion_prices.too_long(cfg, model, d_) if model else ""
+        if long_msg:
+            lib.fail(long_msg)
+    stale = motion_prices.price_stale(cfg, model) if model else ""
+    if stale:
+        print("  ВНИМАНИЕ: " + stale)
     if not clip_cost:
         lib.fail((table_err + ". " if table_err else "")
                  + "цена ролика неизвестна: нет ни video.cost_per_sec в project.json, ни "
@@ -266,6 +331,28 @@ def kie_preflight(args, cfg, pdir, pjson, project):
     if price_src.startswith("project.json → video.cost_hint"):
         print(f"  ВНИМАНИЕ: cost_hint — цена ролика, а не секунды. Сменится video.duration — смета "
               f"соврёт молча. Надёжнее запись модели в motion_prices или video.cost_per_sec.")
+
+    # Задача прошлого запуска, от которой нет ролика. 11.12.2026, «Hotel»: video.js вышел по таймауту
+    # ожидания, а задача на Kie шла дальше и оплачивается; книга о ней не знает, баланс мог ещё не упасть —
+    # повторный запуск заказал бы ту же сцену второй раз. Готовое забирает kie_tasks.py, денег это не стоит.
+    pending = kie_tasks.open_tasks(cfg, pdir, scenes)
+    new_take = (args.new_take or "").strip()
+    if pending:
+        rows = []
+        for t in pending:
+            what = (f"состояние не снято ({t['error']})" if t["state"] is None
+                    else "готова и оплачена, но не скачана" if t["state"] == "success"
+                    else f"ещё идёт («{t['state']}») и будет оплачена")
+            rows.append(f"{t['scene']}: задача {t['taskId']} от {t['at']} — {what}")
+        if not new_take:
+            lib.fail("ЗАДАЧА БЕЗ РОЛИКА: по сценам партии у Kie уже есть задача, а ролика от неё нет. Новый запуск "
+                     "оплатил бы сцену второй раз.\n  · " + "\n  · ".join(rows)
+                     + f"\nЗабрать готовое без новой оплаты: python kie_tasks.py --project \"{pdir}\" --collect. "
+                       "Задача ещё идёт — ждать её, не заказывать. Осознанно заказать новый дубль поверх: "
+                       "--new-take \"причина\" (причина ляжет в маркер).")
+        print(f"ПРЕДУПРЕЖДЕНИЕ (--new-take): заказ поверх прежней задачи — {new_take}")
+        for r in rows:
+            print(f"    · {r}")
 
     bal, err = clip_ledger.kie_balance(cfg)
     try:
@@ -282,11 +369,14 @@ def kie_preflight(args, cfg, pdir, pjson, project):
     kb = (budget.get("kie_balance") or {}).get("credits")
     drop = round(kb - bal, 2) if bal is not None and isinstance(kb, (int, float)) else None
     if drop is not None:
-        print(f"  со сметы баланс упал: {drop} кр. (снимок сметы {kb})")
-        if drop > spent + 1:
-            print(f"  ВНИМАНИЕ: книга знает {spent} кр. на видео, баланс — {drop}. Считаю от баланса. "
-                  f"Не записанный прогон — clip_ledger.py record.")
-            spent = drop
+        others = kie_spent_others(names, kb, bal)
+        own = round(drop - others, 2)
+        print(f"  со сметы баланс упал: {drop} кр. (снимок сметы {kb})"
+              + (f", из них по книге не видео этого проекта: {others}" if others else ""))
+        if own > spent + 1:
+            print(f"  ВНИМАНИЕ: книга знает {spent} кр. на видео, баланс без чужих записей — {own}. Считаю от "
+                  f"баланса. Не записанный прогон — clip_ledger.py record.")
+            spent = own
 
     # Потолок не снимает никакой флаг: сверх него — новая смета и новое «да» Админа.
     left_ceiling = round(float(ceiling) - spent, 2)
@@ -317,6 +407,7 @@ def kie_preflight(args, cfg, pdir, pjson, project):
         "ceiling_credits": ceiling,
         "spent_before": spent,
         "kie_balance": bal,
+        "new_take": new_take if pending else "",    # заказ поверх задачи без ролика: почему
         "frames_review": frames_review,
         "ttl_min": cfg.get("preflight_ttl_min", 30),
         "project": str(pjson),
@@ -377,6 +468,9 @@ def main():
                     help="Kie: блок сцен — тот же --block, что у video.js")
     ap.add_argument("--no-frames-review", default=None, metavar="ПРИЧИНА",
                     help="снимать без разбора кадров clip-guardian; причина ложится в маркер")
+    ap.add_argument("--new-take", default=None, metavar="ПРИЧИНА",
+                    help="Kie: заказать сцену заново, хотя от прежней задачи нет ролика (она идёт или готова); "
+                         "причина ложится в маркер")
     args = ap.parse_args()
 
     cfg = lib.load_config()

@@ -45,7 +45,14 @@ node "<pipeline>\video.js" project.<клип>.json --provider api --only S01,S02
 `shoot` и падения баланса Kie со снимка `budget.json → kie_balance.credits`), с вердиктом сметы и
 балансом Kie. Потолок `--force-estimate` не снимает. Хук пускает `video.js` только по маркеру Kie,
 только сценами из него и только при тех же `video.duration` и `video.model`; маркер моста партию
-Kie не пускает, и наоборот. После партии — `clip_ledger.py record --stage shoot --before … --after … --items N --model <video.model> --seconds <video.duration>` (так `report` посчитает цену принятой секунды движения).
+Kie не пускает, и наоборот.
+
+`video.js` вышел с «таймаут ожидания» — не перезапускай: задача на Kie идёт дальше и оплачивается, а
+`taskId` лежит в `clips/tasks.jsonl`. Предполёт такую задачу видит и партию не пускает («ЗАДАЧА БЕЗ
+РОЛИКА»). Готовое забирает `python "${CLAUDE_PLUGIN_ROOT}/scripts/kie_tasks.py" --project "<папка>" --collect`
+— денег это не стоит. Заказать новый дубль поверх — только осознанно: `--new-take "причина"`.
+
+После партии — `clip_ledger.py record --stage shoot --before … --after … --items N --model <video.model> --seconds <video.duration>` (так `report` посчитает цену принятой секунды движения).
 
 ## После партии
 

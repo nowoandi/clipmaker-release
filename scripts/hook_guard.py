@@ -20,7 +20,9 @@
 import json
 import os
 import re
+import shlex
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -70,11 +72,17 @@ ANCHOR_RE = re.compile(r"t2i\.js\b|i2i2?\.js\b|anchor(-\w+)?\.js\b", re.IGNORECA
 # клип — см. clips-bnb.js выше. Та же дыра, тот же способ её закрыть.
 FRAMES_RE = re.compile(r"frames(-\w+)?\.js\b", re.IGNORECASE)
 ASSEMBLY_RE = re.compile(r"edit-\w+\.py\b|assemble\w*\.py\b", re.IGNORECASE)
+# clip_film.py (22.12.2026, клип целиком одной ролью): сам заказывает кадры (frames.js по частям) и видео (партиями:
+# предполёт → video.js), поэтому его подкоманды — те же платные шаги и проверяются как они. frames без --dry — как
+# кадры; assemble — как монтаж (R31); shoot — смета клипа с «да» Админа обязательна, а предполёт каждой партии
+# скрипт проходит сам, и video.js гасит его маркер вторым замком (gate-marker.js).
+FILM_RE = re.compile(r"clip_film\.py\b", re.IGNORECASE)
+FILM_SUB_RE = re.compile(r"clip_film\.py[\"']?\s+(\w+)", re.IGNORECASE)
 # Любое имя, из-за которого хук вообще вмешивается. Нужно там, где решается, можно ли
 # считать звено безобидным: `cat > notes.md` безобиден, `cat clips.js > notes.md` — нет,
 # это копия, и node исполнит её под любым расширением.
 SKRIPT_NAME_RE = re.compile("|".join(
-    r.pattern for r in (VIDEO_RE, FRAMES_RE, ANCHOR_RE, ASSEMBLY_RE)), re.IGNORECASE)
+    r.pattern for r in (VIDEO_RE, FRAMES_RE, ANCHOR_RE, ASSEMBLY_RE, FILM_RE)), re.IGNORECASE)
 # Черновик (аниматик) — сборка из кадров и проб ДО съёмки, её смотрит Админ (PIPELINE ★ «аниматик»).
 # Сверка роликов со сценой (R31) к нему неприменима: роликов почти нет. До 28.09.2026 черновик проходил
 # только потому, что имя draft_v1_build.py не совпало с ASSEMBLY_RE, — монтажёр «Flip It» сказал об этом
@@ -140,6 +148,23 @@ READERS = frozenset("""
 """.split())
 LEAD_WORDS = frozenset(("do", "then", "else", "elif"))
 ENV_ASSIGN_RE = re.compile(r"[A-Za-z_]\w*=")
+
+# sed в READERS не входит: у него есть e (исполнить строку), w (записать файл) и -i
+# (править на месте). Но самое частое чтение кода — `sed -n 205,225p файл` — тоже
+# остановилось: 18.11.2026 python-блок с конфигом и следующей строкой sed по скрипту
+# съёмки сложились в «запуск» (правило «интерпретатор где угодно + имя где угодно»).
+# Админ: «этот дефект сразу поправь, придумай, чтобы это было более правильно».
+# Решает не имя команды, а её скрипт. sed — чтение, если и только если:
+#   - опции из короткого списка (-n -s -E -r и длинные формы), без -i, -e, -f, --expression;
+#   - скрипт один и целиком состоит из диапазона строк и команды p, d или q:
+#     205,225p · 5p · $p · 10q · 3,9d. Всё прочее (1,5p;w out, s/a/b/e, 1e cmd)
+#     может писать или исполнять и остаётся звеном, как было;
+#   - вывод не уходит в файл и не отдан интерпретатору: это уже решают общие правила
+#     _only_reads (NESTED_RE видит >) и _dead_spans (дальше по конвейеру только читатели).
+# Только bash: в PowerShell sed — не часть дистрибутива, а чужой псевдоним.
+SED_SCRIPT_RE = re.compile(r"(?:\d+|\$)(?:,(?:\d+|\$))?[pdq]")
+SED_PLAIN_OPTS = frozenset(("-n", "-s", "-E", "-r", "--quiet", "--silent",
+                            "--regexp-extended", "--separate"))
 NULL_REDIR_RE = re.compile(r"[\d&]?>>?\s*(?:&\d|/dev/null\b|\$null\b|nul\b)", re.IGNORECASE)
 # Запись в ДОКУМЕНТ — не копия скрипта. Правило «вывод уходит в файл» живое потому,
 # что `cat clips.js > shoot.js` делает копию для ЗАПУСКА; .md, .txt, .rst, .adoc никто
@@ -314,6 +339,28 @@ def _git_commit(words):
     return words[i:i + 1] == ["commit"]
 
 
+def _safe_sed(raw):
+    """sed, который только печатает или отбрасывает строки диапазона (правило выше)."""
+    try:
+        words = shlex.split(raw, posix=True)
+    except ValueError:
+        return False
+    while words and (words[0].lower() in LEAD_WORDS or ENV_ASSIGN_RE.match(words[0])):
+        words.pop(0)
+    if not words or _name(words[0]) != "sed":
+        return False
+    script = None
+    for w in words[1:]:
+        if w.startswith("-") and w != "-":
+            # опция: короткий список, и только до скрипта — после него GNU sed тоже
+            # принимает опции (sed 1p файл -i), поэтому любая «чужая» опция — отказ
+            if w not in SED_PLAIN_OPTS:
+                return False
+        elif script is None:
+            script = w
+    return script is not None and SED_SCRIPT_RE.fullmatch(script) is not None
+
+
 def _only_reads(text, stage, esc):
     """Звено — чтение или печать без вложенной команды и без записи в файл."""
     s, e, quoted, docs = stage
@@ -343,7 +390,8 @@ def _only_reads(text, stage, esc):
         return True
     for word in words:
         if not ENV_ASSIGN_RE.match(word):
-            return _name(word) in READERS
+            name = _name(word)
+            return name in READERS or (name == "sed" and esc == "\\" and _safe_sed(text[s:e]))
     return False
 
 
@@ -404,9 +452,106 @@ def vorheriger_verbraucher(pdir):
         return ""
 
 
+def preflight_same_command(cmd):
+    """Сообщение, если предполёт стоит в той же команде, что и съёмка, иначе пусто.
+
+    Хук смотрит маркер ДО запуска всей команды: предполёт этой же строки ещё не прошёл, и
+    маркера нет. 12.12.2026, «Lima»: блокировка была верной, но сообщение
+    «предыдущий маркер израсходован …» отправило искать, кто его унёс, а не разнести команды."""
+    if not re.search(r"gate_preflight\.py", cmd):
+        return ""
+    return ("ГЕЙТ CLIPMAKER (R08): предполёт и съёмка стоят в одной команде.\n"
+            "Хук проверяет маркер до запуска всей строки, поэтому предполёт этой же команды\n"
+            "ещё не прошёл и маркера нет. Это не потеря маркера: запусти gate_preflight.py\n"
+            "отдельной командой, посмотри его вывод, потом — съёмку следующей командой.")
+
+
+CODEX = False      # вызов пришёл из Codex: отказ — JSON, а не код выхода
+
+
 def block(msg):
+    if CODEX:
+        # 20.12.2026, живая проверка (Codex 0.163, Windows, модель-заглушка): хук вышел с кодом 2, а Codex написал
+        # «PreToolUse Failed» и запустил съёмку. Команду хука он выполняет через PowerShell, и тот отдаёт наружу 1,
+        # а не 2. JSON с permissionDecision и кодом 0 доходит как есть; \u-запись — чтобы её не тронула кодировка.
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": msg}}))
+        sys.stdout.flush()
+        sys.exit(0)
     print(msg, file=sys.stderr)
     sys.exit(2)
+
+
+# ── Codex (20.12.2026) ────────────────────────────────────────────────────────
+# Тот же хук стоит и в Codex: папка плагина одна, hooks.json общий. Отличий от Claude три, и все
+# проверены подачей вызовов на вход хука (scripts/codex_check.py):
+#   0. отказ — JSON-ответом, а не кодом 2: см. block();
+#   1. команда может прийти списком аргументов — строка раньше падала с кодом 1, а такой сбой
+#      ни Claude, ни Codex за отказ не считают, то есть гейт молча открывался;
+#   2. оболочка у Codex всегда «Bash», хотя на Windows команды идут в PowerShell, — поэтому
+#      у Codex команда читается обоими диалектами, и хватает, чтобы генератор узнал один;
+#   3. кто вызвал, видно по пути стенограммы и по переменной PLUGIN_ROOT, которую задаёт Codex.
+
+def command_text(raw):
+    """Команда вызова одной строкой; у списка аргументов — то, что исполнит оболочка."""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+        for i, a in enumerate(parts[:-1]):
+            if a.lower() in ("-command", "-c", "-lc", "/c"):
+                return " ".join(parts[i + 1:])
+        return " ".join(f'"{x}"' if re.search(r"\s", x) and '"' not in x else x for x in parts)
+    return ""
+
+
+def agent_of(payload):
+    """claude | codex | "" (не узнан: владельца клипа тогда не сверяем)."""
+    tp = str(payload.get("transcript_path") or "").replace("\\", "/").lower()
+    if "/.codex/" in tp or os.environ.get("PLUGIN_ROOT"):
+        return "codex"
+    return "claude" if "/.claude/" in tp else ""
+
+
+AGENT_NAME = {"claude": "Claude", "codex": "Codex"}
+
+
+def owner_check(pdir, agent, cfg):
+    """Клипом сейчас занимается другой агент — платный шаг стоит. Свой или никто — пропускаем.
+
+    Два агента на одном клипе: один переписывает канон и якоря, другой в это время снимает по
+    старым, и обе партии оплачены. Учёт сессий Claude (arbeitsteilung) Codex не видит, поэтому
+    владелец лежит в самом клипе, .gates/owner.json."""
+    if not agent:
+        return
+    own = lib.read_marker(pdir, "owner.json", cfg.get("owner_ttl_min", 120))
+    if not own or not own.get("agent") or own["agent"] == agent:
+        return
+    mins = max(0, int(time.time()) - int(own.get("at", 0))) // 60
+    who = AGENT_NAME.get(own["agent"], own["agent"])
+    block(
+        f"ГЕЙТ CLIPMAKER (ОДИН КЛИП — ОДИН АГЕНТ): этим клипом сейчас занимается {who}"
+        f" ({own.get('task') or 'шаг не назван'}, {mins} мин назад).\n"
+        f"Папка: {pdir}\n"
+        "Платный шаг с двух сторон снимает по разным якорям и канону, и обе партии оплачены.\n"
+        "Что сделать:\n"
+        f"  1. {who} дописывает clip-memory/01-handoff.md и освобождает клип:\n"
+        "     python \"<plugin>/scripts/clip_owner.py\" release --project \"<папка>\"\n"
+        "  2. или по слову Админа взять клип себе:\n"
+        f"     python \"<plugin>/scripts/clip_owner.py\" take --project \"<папка>\" --agent {agent} --why \"…\"\n"
+        f"Само владение гаснет через {cfg.get('owner_ttl_min', 120)} мин без платных шагов."
+    )
+
+
+def allow_paid(pdir, agent, payload, task):
+    """Платный шаг пропущен: клип закреплён за агентом, остальные увидят, кто его ведёт."""
+    if agent:
+        try:
+            lib.write_marker(pdir, "owner.json", {"agent": agent, "task": task,
+                                                  "session": str(payload.get("session_id") or "")})
+        except Exception:
+            pass
+    sys.exit(0)
 
 
 def ist_clip_projekt(pdir):
@@ -593,6 +738,8 @@ def kie_marker_check(marker, cmd, pdir, ttl):
     if video_provider(cmd, pdir) == "unknown":
         block("ГЕЙТ CLIPMAKER (R08): не понял, через что пойдёт video.js — мост или Kie.\n"
               "Укажи провайдера явно словом: --provider api или --provider bridge.")
+    if not marker and preflight_same_command(cmd):
+        block(preflight_same_command(cmd))
     if not marker:
         block("ГЕЙТ CLIPMAKER (R08): съёмка видео через Kie без предполёта заблокирована.\n"
               f"Свежего маркера .gates/preflight-ok.json нет в: {pdir}\n"
@@ -663,36 +810,67 @@ def kie_marker_check(marker, cmd, pdir, ttl):
 
 def main():
     lib.setup_io()
+    raw = sys.stdin.buffer.read().decode("utf-8-sig", "replace")
     try:
         # R22: BOM-грабля — PowerShell дописывает BOM, JSON молча не читается.
         # Та же ошибка однажды отключила бюджетный гейт в budget.js.
-        raw = sys.stdin.buffer.read().decode("utf-8-sig")
         payload = json.loads(raw)
     except Exception:
         sys.exit(0)  # нечитаемый вход — не наша зона, не мешаем
+    global CODEX
+    CODEX = agent_of(payload) == "codex"
+    try:
+        decide(payload)
+    except SystemExit:
+        raise
+    except Exception as e:
+        # Сбой разбора раньше выходил с кодом 1: Claude и Codex такой вызов пропускают. Если в команде
+        # назван генератор, пропустить значит снять гейт молча, поэтому — стоп; остальное не трогаем.
+        text = command_text((payload.get("tool_input") or {}).get("command"))
+        if SKRIPT_NAME_RE.search(text):
+            block(f"ГЕЙТ CLIPMAKER: хук не смог разобрать команду ({type(e).__name__}: {e}), а в ней назван "
+                  "генератор. Запуск без проверки гейтов не идёт. Запиши команду проще, одним вызовом из папки клипа.")
+        sys.exit(0)
 
+
+def decide(payload):
     tool = payload.get("tool_name", "")
     if tool not in ("Bash", "PowerShell"):
         sys.exit(0)
     ti = payload.get("tool_input", {}) or {}
-    cmd = ti.get("command", "") or ""
+    cmd = command_text(ti.get("command"))
     if not cmd or PROBE_RE.search(cmd):
         sys.exit(0)
+    agent = agent_of(payload)
 
     # В PowerShell \ — часть пути ("D:\Projects\"), а экранирует обратный апостроф.
-    esc = "`" if tool == "PowerShell" else "\\"
-    is_video = runs_script(cmd, VIDEO_RE, esc)
-    is_frames = runs_script(cmd, FRAMES_RE, esc) and not DRY_RE.search(cmd)
+    # У Codex ярлык «Bash» ничего не говорит о диалекте: читаем обоими.
+    dialects = ("\\", "`") if agent == "codex" else (("`",) if tool == "PowerShell" else ("\\",))
+
+    def runs(rx):
+        return any(runs_script(cmd, rx, e) for e in dialects)
+
+    is_video = runs(VIDEO_RE)
+    is_frames = runs(FRAMES_RE) and not DRY_RE.search(cmd)
     # Освобождения по --dry у якорей НЕТ, и это не упущение. У генератора кадров --dry
     # настоящий: он печатает промпты и ничего не тратит. t2i.js читает argv позиционно
     # (файл, id, папка, модель) — для него --dry станет именем папки, и генерация
     # пойдёт за деньги. anchor.js примет --dry за фильтр вариантов. Освободить якоря
     # по этому слову значило бы отдать обход тому, кто его просто допишет.
-    is_anchor = runs_script(cmd, ANCHOR_RE, esc)
-    is_assembly = runs_script(cmd, ASSEMBLY_RE, esc)
-    if runs_script(cmd, DRAFT_RE, esc) and FINAL_RE.search(cmd):
+    is_anchor = runs(ANCHOR_RE)
+    is_assembly = runs(ASSEMBLY_RE)
+    if runs(DRAFT_RE) and FINAL_RE.search(cmd):
         is_assembly = True   # черновик, который пишет final, — уже монтаж (R31)
-    if not (is_video or is_frames or is_anchor or is_assembly):
+    is_film_shoot = False
+    if runs(FILM_RE):
+        subs = {m.lower() for m in FILM_SUB_RE.findall(cmd)}
+        if "frames" in subs and not DRY_RE.search(cmd):
+            is_frames = True
+        if "assemble" in subs:
+            is_assembly = True
+        if "shoot" in subs:
+            is_film_shoot = True
+    if not (is_video or is_frames or is_anchor or is_assembly or is_film_shoot):
         sys.exit(0)
 
     try:
@@ -737,10 +915,32 @@ def main():
     # клипа (finde_projekt выше, по трём признакам ist_clip_projekt); проверка стоит
     # ПОСЛЕ регулярок, чтобы в обычной работе диск не трогать вовсе.
 
+    if is_video or is_frames or is_anchor or is_film_shoot:
+        owner_check(pdir, agent, cfg)
+
+    if is_film_shoot:
+        budget = {}
+        try:
+            budget = lib.read_json(Path(pdir) / "clip-memory" / "reports" / "budget.json")
+        except Exception:
+            pass
+        if budget.get("mode") != "film" or not str(budget.get("approved_by") or "").strip() \
+                or "OK" not in str(budget.get("verdict") or "").upper():
+            block(
+                "ГЕЙТ CLIPMAKER (R08): съёмка клипа целиком без сметы с «да» Админа заблокирована.\n"
+                f"В {pdir} нет clip-memory/reports/budget.json с mode film и approved_by.\n"
+                "Что сделать: python \"<plugin>/scripts/clip_film.py\" estimate --project \"<папка>\" — показать "
+                "смету Админу, и только после его «да»: estimate --approve \"его слова\".\n"
+                "Предполёт каждой партии clip_film.py проходит сам; потолок сметы он не снимает."
+            )
+        allow_paid(pdir, agent, payload, "съёмка клипа целиком")
+        if not (is_video or is_frames or is_assembly):
+            sys.exit(0)
+
     if is_video:
         marker = lib.read_marker(pdir, "preflight-ok.json", ttl)
-        is_kie = runs_script(cmd, KIE_VIDEO_RE, esc) and video_provider(cmd, pdir) != "bridge"
-        if is_kie and runs_script(cmd, BRIDGE_VIDEO_RE, esc):
+        is_kie = runs(KIE_VIDEO_RE) and video_provider(cmd, pdir) != "bridge"
+        if is_kie and runs(BRIDGE_VIDEO_RE):
             block(
                 "ГЕЙТ CLIPMAKER (R08): в одной команде съёмка и через Kie, и через мост Grok.\n"
                 "Предполёт считает одно из двух: кредиты Kie или квоту моста. Раздели запуски."
@@ -754,6 +954,8 @@ def main():
                 "Кредиты Kie и квота моста — разные деньги: маркер одного не пускает другое.\n"
                 "Что сделать: python \"<plugin>/scripts/gate_preflight.py\" --project \"<папка>\" --provider bridge"
             )
+        if not marker and preflight_same_command(cmd):
+            block(preflight_same_command(cmd))
         if not marker:
             block(
                 "ГЕЙТ CLIPMAKER (R08): съёмка видео без предполёта заблокирована.\n"
@@ -778,7 +980,7 @@ def main():
             (Path(pdir) / ".gates" / "preflight-ok.json").unlink()
         except Exception:
             pass
-        sys.exit(0)
+        allow_paid(pdir, agent, payload, "съёмка видео")
 
     if is_assembly:
         # R31: монтировать можно только сверенное. Маркер протухает не от времени,
@@ -862,7 +1064,7 @@ def main():
                 "  2. node upload.js … → URL в canon.refs под именем якоря\n"
                 "  3. python \"<plugin>/scripts/gate_prompts.py\" --project \"<папка проекта>\""
             )
-        sys.exit(0)
+        allow_paid(pdir, agent, payload, "якоря" if is_anchor else "кадры")
 
 if __name__ == "__main__":
     main()

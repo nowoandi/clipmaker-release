@@ -205,7 +205,8 @@ def project_key(raw):
     if not cand:
         return "", ""
     if any(ch in cand for ch in ("/", "\\")) or Path(cand).is_dir():
-        cand = Path(cand.rstrip("/\\")).name
+        # .resolve(): у «.» имя пустое, и расход писался без ключа проекта (10.11.2026, ref_library.py та же ошибка)
+        cand = Path(cand.rstrip("/\\")).resolve().name or cand
     return cand, (" (взят из $CLIP_PROJECT)" if from_env else (" (приведён к имени папки)" if cand != (raw or "").strip() else ""))
 
 
@@ -243,8 +244,45 @@ def parse_seconds(text, items):
     return each * (items or 1), items
 
 
-def price_divergence(cfg, model, durations, spent):
+def project_resolution(raw, model):
+    """video.resolution проекта, если --project — папка проекта с той же моделью, иначе None."""
+    cand = (raw or "").strip() or os.environ.get("CLIP_PROJECT", "").strip()
+    if not cand or not Path(cand).is_dir():
+        return None
+    try:
+        video = lib.read_json(lib.find_project_json(cand)).get("video") or {}
+    except (Exception, SystemExit):
+        video = {}
+    if not model or video.get("model") == model:
+        return video.get("resolution")
+    return task_resolution(Path(cand), model)
+
+
+def task_resolution(pdir, model):
+    """Разрешение последней задачи этой модели из clips/tasks.jsonl (пишет съёмка Kie).
+
+    12.12.2026, «Lima»: проба HappyWan 720P шла второй моделью проекта, video.model к
+    записи в книгу уже вернули на Grok, разрешение не нашлось, и сверка цены взяла 480P (10 кр./с)
+    против честных 20 — ложное «ВНИМАНИЕ». Задача модели помнит своё разрешение сама."""
+    log = pdir / "clips" / "tasks.jsonl"
+    found = None
+    if log.exists():
+        for line in log.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("model") == model and rec.get("resolution"):
+                found = str(rec["resolution"])
+    return found
+
+
+def price_divergence(cfg, model, durations, spent, resolution=None):
     """Предупреждение, если записанный расход расходится с таблицей цен больше чем на 20 %, иначе None.
+
+    resolution — разрешение партии: у HappyWan цена секунды от него зависит (11.12.2026, «Hotel»: запись
+    прогона 720P за 740 кр. получила «ВНИМАНИЕ … по таблице 10 кр./с» — сверка брала цену 480P). Разрешение
+    не названо, а цена от него зависит — сверять не с чем, предупреждения нет.
 
     durations — секунды каждого ролика партии. Книга только дописывается, поправить запись нельзя.
     01.11.2026 в <проект> партию из роликов по 10 с записали с --seconds 20 (параметр — секунды
@@ -254,10 +292,10 @@ def price_divergence(cfg, model, durations, spent):
     expected, tab = 0.0, None
     for d in durations:
         try:
-            tab = motion_prices.lookup(cfg, model, d)
+            tab = motion_prices.lookup(cfg, model, d, resolution)
         except motion_prices.NoPrice:
             return None
-        if not tab or not tab["credits_per_clip"]:
+        if not tab or not tab["credits_per_clip"] or tab["needs_resolution"]:
             return None
         expected += tab["credits_per_clip"]
     if not durations or abs(spent - expected) / expected <= 0.20:
@@ -266,7 +304,8 @@ def price_divergence(cfg, model, durations, spent):
     per_sec = f"{tab['credits_per_sec']:.2f} кр./с" if tab["credits_per_sec"] else "цена за ролик"
     what = (f"по {durations[0]:g} с" if len(set(durations)) == 1
             else f"({' + '.join(f'{d:g}' for d in durations)} с)")
-    return (f"ВНИМАНИЕ: {spent:g} кр. на {len(durations)} шт. {what} = {implied:.2f} кр./с, а по таблице цен {model} "
+    return (f"ВНИМАНИЕ: {spent:g} кр. на {len(durations)} шт. {what} = {implied:.2f} кр./с, а по таблице цен {model}"
+            + (f" для {tab['resolution']}" if tab.get("resolution") else "") + f" "
             f"{per_sec} (ждали ≈{expected:.0f} кр.). Проверь --items (число роликов) и --seconds (секунды ОДНОГО "
             f"ролика или список по роликам). Запись уже в книге, а книга только дописывается: если цифра неверна, "
             f"назови это в --note следующей записи; если верна, цена модели сменилась — внеси её в motion_prices "
@@ -275,6 +314,7 @@ def price_divergence(cfg, model, durations, spent):
 
 def cmd_record(args, cfg):
     spent = None
+    resolution = args.resolution or project_resolution(args.project, args.model)
     key, key_note = project_key(args.project)
     args.project = key or None
     if args.before is not None and args.after is not None:
@@ -294,6 +334,8 @@ def cmd_record(args, cfg):
              "kie_spent": spent, "grok_sends": args.sends,
              "grok_mode": mode_key if args.sends else None,
              "model": args.model, "clip_seconds": mean, "note": args.note or ""}
+    if resolution:
+        event["resolution"] = str(resolution)
     if each and len(set(each)) > 1:
         event["seconds_each"] = each
     append(event)
@@ -309,8 +351,13 @@ def cmd_record(args, cfg):
         parts.append(f"{args.sends} отправок Grok, режим {mode_key} "
                      f"(~{args.sends * price(args.send_mode):.1f}% квоты)")
     print(" · ".join(parts))
+    # 12.12.2026, «Lima»: дубли 3 и 4 с записали «--items 2 --seconds 7» (всего 7 с), книга
+    # поняла «по 7 с» и предупредила о цене, а поправить запись уже нельзя. Как поняты секунды — вслух.
+    if each and len(each) > 1 and len(set(each)) == 1:
+        print(f"  секунды: по {each[0]:g} с у каждого из {len(each)} роликов, всего {sum(each):g} с. "
+              f"Если {each[0]:g} с — сумма или длины разные, нужен список по роликам: --seconds 3,4")
     if spent is not None and args.model and args.items and each:
-        warn = price_divergence(cfg, args.model, each, spent)
+        warn = price_divergence(cfg, args.model, each, spent, resolution)
         if warn:
             print(warn)
 
@@ -360,10 +407,10 @@ def motion_accepted_line(cfg, d, y, project_dir):
     line = (f"    цена принятой секунды движения: {per:.2f} кр./с = ${per * motion_prices.usd_per_credit(cfg):.3f} "
             f"({video_kie:.0f} кр. Kie на видео / {basis})")
     try:
-        tab = motion_prices.lookup(cfg, video.get("model"), duration)
+        tab = motion_prices.lookup(cfg, video.get("model"), duration, video.get("resolution"))
     except motion_prices.NoPrice:
         tab = None
-    if tab and tab.get("credits_per_sec"):
+    if tab and tab.get("credits_per_sec") and not tab.get("needs_resolution"):
         paid = tab["credits_per_sec"] * seconds
         extra = video_kie - paid
         if extra >= 0.1 * video_kie:
@@ -375,8 +422,13 @@ def motion_accepted_line(cfg, d, y, project_dir):
 def cmd_report(args, cfg):
     events = load_events()
     since = time.time() - args.days * 24 * 3600 if args.days else 0
+    # Ключ отчёта приводится так же, как ключ записи: 11.12.2026 `report --project .` печатал «событий 0»,
+    # хотя `record --project .` писал под именем папки (norm_key точку не раскрывает, project_key — да).
+    want = norm_key(project_key(args.project)[0]) if args.project else ""
+    if args.project and not args.project_dir and Path(args.project).is_dir():
+        args.project_dir = args.project       # папка названа — принятое считается в ней, а не в cwd
     spends = [e for e in events if e.get("kind") == "spend" and e.get("at", 0) >= since
-              and (not args.project or norm_key(e.get("project")) == norm_key(args.project))]
+              and (not want or norm_key(e.get("project")) == want)]
     print(f"── БУХГАЛТЕРИЯ · событий {len(spends)} за {args.days} дн. " + "─" * 8)
     if not spends:
         print("  пусто. Расход не фиксировался — значит ответа «сколько стоило» нет.")
@@ -466,6 +518,9 @@ def main():
     r.add_argument("--seconds", default=None,
                    help="секунд в ОДНОМ ролике партии («6»); у роликов разной длины список по порядку («7,10,6»), "
                         "тогда --items можно не писать")
+    r.add_argument("--resolution", default=None,
+                   help="разрешение видео партии (480p, 720p…), если цена модели от него зависит; по умолчанию "
+                        "video.resolution проекта, когда --project — его папка")
     r.add_argument("--note", default=None)
 
     p = sub.add_parser("report", help="сводка расходов и единичная экономика")

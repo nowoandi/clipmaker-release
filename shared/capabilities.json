@@ -1,0 +1,222 @@
+{
+ "about": "Карта возможностей ClipMaker: что у плагина есть сверх обязательной цепочки и на каком шаге об этом вспомнить. Читает scripts/capabilities.py; clip_status.py печатает строки под следующий шаг. Скрипт, которого нет ни в items, ни в wired, роняет самопроверку: новая возможность не может лечь в плагин молча. В run: {scripts} — папка скриптов, {project} — папка проекта, {for} — раздел полки приёмов.",
+ "stages": {
+  "product": "паспорт товара",
+  "research": "ресёрч темы",
+  "track": "разбор трека",
+  "script": "сценарий или бриф",
+  "world": "канон мира и якоря",
+  "camera": "канон камеры",
+  "storyboard": "раскадровка",
+  "budget": "смета",
+  "prompts": "промпты сцен",
+  "frames": "кадры",
+  "shoot": "съёмка",
+  "review": "приёмка",
+  "assemble": "сборка и выпуск"
+ },
+ "wired": {
+  "ad_assemble.py": "шаг рекламной ветки: сборка по секундам",
+  "animatic.py": "обязательный шаг перед съёмкой (PIPELINE, три подтверждения)",
+  "bible.py": "питч: библия клипа с картинками перед «да» (clip-director, шаг 2; R44)",
+  "capabilities.py": "сама карта",
+  "clip_ledger.py": "книга расходов: её пишут генераторы",
+  "clip_lib.py": "общая библиотека",
+  "clip_open.py": "ярлык Админа",
+  "clip_owner.py": "кто ведёт клип, Claude или Codex: владение ставит хук, строка в сводке проекта",
+  "clip_scaffold.py": "создание проекта",
+  "clip_status.py": "сводка проекта",
+  "clip_studio.py": "панель Админа",
+  "codex_agents.py": "сборка для Codex: роли плагина в формате его агентов (RELEASE.md)",
+  "codex_check.py": "проверка сборки и установки для Codex (RELEASE.md)",
+  "cut_review.py": "шаг монтажа: clip-editor, clip-guardian, suno-hook",
+  "gate_*.py": "гейты цепочки (gate_slideshow.py вынесен в items: его не называет ни одна роль)",
+  "hook_guard*.py": "хук плагина",
+  "kie_tasks.py": "задачи Kie без ролика: их читает предполёт, готовое забирает clip-shoot после таймаута",
+  "logo_bang_sound.py": "звук для logo_bang.py, когда своей музыки нет",
+  "lang_policy.py": "библиотека гейта языка",
+  "motion_cost.py": "смета движения: её считает директор картины",
+  "motion_prices.py": "таблица цен для сметы и предполёта",
+  "preset_build.py": "сборка промпта движения (R34): clip-prompt-writer, clip-shoot",
+  "subtitles.py": "включается платформой: строка «субтитры» в сводке проекта",
+  "suno_pack.py": "шаг Suno-ветки: упаковка"
+ },
+ "items": [
+  {
+   "id": "ref-library",
+   "title": "Библиотека принятых референсов",
+   "stages": ["research", "product", "world"],
+   "when": "В ролике есть герой, животное или место. Принятого раньше второй раз не рисуют.",
+   "skip": "В ролике нет ни героя, ни узнаваемого места.",
+   "run": ["python \"{scripts}/ref_library.py\" find --project \"{project}\""],
+   "script": "ref_library.py"
+  },
+  {
+   "id": "remake",
+   "title": "Ремейк по образцу",
+   "stages": ["research", "product"],
+   "when": "Админ показал ролик, устройство которого нужно повторить.",
+   "skip": "Образца нет.",
+   "run": ["команда /clip-remake (за ней remake.py)"],
+   "script": "remake.py",
+   "doc": "skills/clip-remake/SKILL.md"
+  },
+  {
+   "id": "clip-order",
+   "title": "Быстрая полоса заказа",
+   "stages": ["research"],
+   "kinds": ["clip"],
+   "when": "Референсы и текст движения уже готовы: цепочка ролей не нужна.",
+   "skip": "Ролик придумывается с нуля.",
+   "run": ["команда /clip-order (за ней clip_order.py init)"],
+   "script": "clip_order.py",
+   "doc": "skills/clip-order/SKILL.md"
+  },
+  {
+   "id": "clip-film",
+   "title": "Клип целиком одной ролью",
+   "stages": ["research"],
+   "kinds": ["clip"],
+   "when": "Полный клип под песню, замысел ясен, нужен быстро: сценарий и промпты двумя файлами, сетка под дубль модели, съёмка партиями без остановок (по опыту Codex 21.12.2026).",
+   "skip": "Нужны ресёрч темы, библия и проба темы ролями студии, или это 1–8 сцен без трека (тогда clip-order).",
+   "run": ["команда /clip-film (за ней clip_film.py grid)"],
+   "script": "clip_film.py",
+   "doc": "skills/clip-film/SKILL.md"
+  },
+  {
+   "id": "study-reel",
+   "title": "Разбор ролика-источника в текст и кадры",
+   "stages": ["research", "product"],
+   "when": "Админ прислал ролик, где знание лежит в речи и надписях на экране, или образец для разбора. Скачивание — после его «да».",
+   "skip": "Ролика-источника нет.",
+   "run": ["python \"{scripts}/study_reel.py\" --audio <URL> [--video <URL>] --name <имя>"],
+   "script": "study_reel.py"
+  },
+  {
+   "id": "sound-report",
+   "title": "Измеритель звука песни",
+   "stages": ["track"],
+   "kinds": ["clip"],
+   "when": "Звук песни правили (Suno Studio, сведение) или есть сомнение в громкости и пиках.",
+   "skip": "Трек готовый и принят Админом на слух.",
+   "run": ["python \"{scripts}/sound_report.py\" <файл.wav|mp3>"],
+   "script": "sound_report.py",
+   "doc": "shared/suno/studio/01-plan.md"
+  },
+  {
+   "id": "sound-lyrics-check",
+   "title": "Сверка спетого с текстом песни",
+   "stages": ["track"],
+   "kinds": ["clip"],
+   "when": "Есть сомнение, что спето по тексту: сверка покажет места, которые стоит послушать.",
+   "skip": "Пение принято на слух или текста для сверки нет.",
+   "run": ["python \"{scripts}/sound_lyrics_check.py\" <файл.wav|mp3> <lyrics.txt>"],
+   "script": "sound_lyrics_check.py",
+   "doc": "shared/suno/studio/01-plan.md"
+  },
+  {
+   "id": "trick-shelf",
+   "title": "Полка приёмов",
+   "stages": ["script", "storyboard", "assemble"],
+   "when": "На шаге сценария или брифа — один приём на ролик (R42). Позже — когда нужен эффект, переход или ход под конкретное место: сначала полка, потом интернет.",
+   "skip": "На шаге сценария не пропускается (R42). Позже — когда искать нечего.",
+   "run": [
+    "python \"{scripts}/trick_shelf.py\" pick --for {for} --project \"{project}\"",
+    "python \"{scripts}/trick_shelf.py\" find --for {for} --text <слово>"
+   ],
+   "script": "trick_shelf.py",
+   "doc": "shared/RULES.md"
+  },
+  {
+   "id": "idea-shelf",
+   "title": "Полка идей и образов",
+   "stages": ["research", "script", "world"],
+   "kinds": ["clip"],
+   "when": "Героя, костюм, мир или весь замысел предстоит придумать: сначала посмотреть готовые промпты и картинки на полке (R43). Подборку Админу показывает её витрина: gallery.html#ids=<номера через запятую>.",
+   "skip": "Героя и мир задаёт сама песня, либо они уже есть в библиотеке референсов. Полки на этой машине нет (в paths.json нет idea_library).",
+   "run": [
+    "python \"{idea_library}/tools/idea_shelf.py\" find --theme <ключ темы> --text <слово промпта по-английски>",
+    "python \"{idea_library}/tools/idea_shelf.py\" find --random --n 12",
+    "python \"{idea_library}/tools/idea_shelf.py\" show <номер записи>"
+   ],
+   "doc": "shared/RULES.md"
+  },
+  {
+   "id": "motion-shelf",
+   "title": "Полка движений",
+   "stages": ["camera", "storyboard", "prompts"],
+   "when": "В плане есть движение, на котором модель ошибается: бег, бросок, вода, ткань, падение. Сначала карточка с полки.",
+   "skip": "Планы статичные или движение простое.",
+   "run": [
+    "карточки: {motion_refs}/<движение>/card.md; нет карточки — строка в {motion_refs}/wanted.md",
+    "новая карточка: python \"{scripts}/motion_ref.py\" --video <файл.mp4> --start <с> --end <с> --slug <имя>"
+   ],
+   "script": "motion_ref.py",
+   "doc": "shared/motion-refs/README.md"
+  },
+  {
+   "id": "slideshow-risk",
+   "title": "Риск «слайдшоу» в раскадровке",
+   "stages": ["storyboard"],
+   "when": "Раскадровка готова: бесплатная проверка, не выйдет ли набор картинок вместо кино (статика, повторы крупности).",
+   "skip": "Статика — осознанный выбор, записанный в шот-листе.",
+   "run": ["python \"{scripts}/gate_slideshow.py\" --project \"{project}\""],
+   "script": "gate_slideshow.py"
+  },
+  {
+   "id": "prop-fx",
+   "title": "Мелкий реквизит наложением",
+   "stages": ["storyboard", "assemble"],
+   "when": "В кадре мелкий предмет с точным размером и траекторией (монета, кольцо, ключ): модель его не держит. Снимаем без него и накладываем (R37).",
+   "skip": "Мелкого предмета нет, или он крупный и неподвижный.",
+   "run": ["python \"{scripts}/prop_fx.py\" --plate <кадр или ролик> --front <лицо.png> --back <оборот.png> --out <файл.mp4>"],
+   "script": "prop_fx.py",
+   "doc": "shared/RULES.md"
+  },
+  {
+   "id": "light-fx",
+   "title": "Свет кодом поверх монтажа",
+   "stages": ["storyboard", "assemble"],
+   "when": "Свет должен попасть в удар или в слово песни (молния, лампы, звёзды, луна), а генератор не попадает. Готовые сцены: гроза, ночное небо. На раскадровке — оставить в кадре место под этот свет.",
+   "skip": "В песне и в кадре нет света, который должен совпасть с музыкой.",
+   "run": [
+    "python \"{scripts}/light_fx.py\" --plan <план.json> stills <номера кадров>",
+    "python \"{scripts}/light_fx.py\" --plan <план.json> render"
+   ],
+   "script": "light_fx.py",
+   "doc": "shared/suno/06-light-fx.md"
+  },
+  {
+   "id": "light-fx-mask",
+   "title": "Маска неба для света кодом",
+   "stages": ["assemble"],
+   "when": "Свет кодом должен уходить за людей и конструкции, а ключ по цвету теряет небо: тёплое небо, дымка, решётки. Готовая сцена: гроза по маске (shared/fx/storm-mask.scene.js).",
+   "skip": "Небо холодное и ровное — хватает ключа по цвету. Счёт долгий: около 26 минут на 262 кадра на процессоре.",
+   "run": ["python \"{scripts}/light_fx_mask.py\" --plan <план.json> --frames <номера кадров>   (без --frames — все кадры)"],
+   "script": "light_fx_mask.py",
+   "doc": "shared/suno/06-light-fx.md"
+  },
+  {
+   "id": "logo-bang",
+   "title": "3D-ролик кодом: символ взрывается в ноты, ноты собираются в надпись",
+   "stages": ["script", "assemble"],
+   "when": "Нужна заставка, логотип, финал клипа или ролик-визитка (П.А.М.П., название песни, канал) без кредитов и без нейросетей: металлический символ взрывается на удар музыки, камера пролетает сквозь ноты, ноты собираются в надпись. Около минуты на 10 с.",
+   "skip": "Нужны люди, места или сюжет — это генераторы. Надпись длиннее 24 знаков. Нужен крупный план металла со сложными отражениями — это Blender, в плагине его нет.",
+   "run": [
+    "python \"{scripts}/logo_bang.py\" --text \"<надпись>\" --out <ролик.mp4> stills",
+    "python \"{scripts}/logo_bang.py\" --text \"<надпись>\" --out <ролик.mp4> [--metal gold|silver|rose|copper] [--size 1080x1920] [--duration 10 --boom 2.5] [--audio <трек> --audio-start <с>] render"
+   ],
+   "script": "logo_bang.py",
+   "doc": "shared/fx/logo-bang.md"
+  },
+  {
+   "id": "youtube-pack",
+   "title": "Упаковка под YouTube",
+   "stages": ["assemble"],
+   "when": "Ролик идёт и на YouTube: Shorts или обычное видео 16:9 (вертикаль перекладывается размытыми полями).",
+   "skip": "Ролик только для Suno или другой площадки.",
+   "run": ["python \"{scripts}/youtube_pack.py\" --project \"{project}\" --master <ролик> --as shorts|long"],
+   "script": "youtube_pack.py"
+  }
+ ]
+}

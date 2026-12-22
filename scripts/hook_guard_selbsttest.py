@@ -84,6 +84,7 @@ FRAMES_SANDY_JS = "fra" + "mes-sandy.js"
 T2I_JS = "t2" + "i.js"
 I2I_JS = "i2" + "i.js"
 ANCHOR_JS = "anc" + "hor.js"
+FILM_PY = "clip_fi" + "lm.py"
 
 # Две команды 26.09.2026 в том виде, в каком хук их остановил (журнал сессии
 # afa22ebf). Имя подставляется, по той же причине, что выше.
@@ -255,6 +256,41 @@ FAELLE = [
      f"{OTCHET_MD}\nnode {CLIPS_JS} --block 1", "klip", 2),
     (f"копия под запуск всё ещё живая: cat > shoot.js и node shoot.js — обязан встать",
      f"cat > shoot.js <<'EOF'\nrequire('./{CLIPS_JS}')\nEOF\nnode shoot.js", "klip", 2),
+    # 18.11.2026 (Админ: «этот дефект сразу поправь, придумай, чтобы это было более
+    # правильно»). Остановлено чтение: python-блок читал конфиг, следующей строкой sed
+    # печатал строки скрипта съёмки. sed не в READERS (у него есть e, w и -i, он умеет
+    # запускать и писать), поэтому звено не вычёркивалось, и «python где-то + имя где-то»
+    # сложилось в запуск. Решает не имя sed, а его скрипт: диапазон строк с p, d или q —
+    # чтение, всё прочее (-i, -e, -f, e, w, s///e) — по-прежнему запуск или запись.
+    (f"та самая команда 18.11: python-блок, затем sed -n 205,225p по {VIDEO_JS} — чтение",
+     "cd \"C:/ClipMaker/plugins/x\" && PYTHONUTF8=1 python - <<'EOF'\nimport json\nprint(1)\nEOF\n"
+     f"sed -n 205,225p \"C:/ClipMaker/pipeline-v3/{VIDEO_JS}\"",
+     "klip", 0),
+    (f"python -c, затем sed -n 1,50p по {CLIPS_JS} — чтение",
+     f'python -c "print(1)"; sed -n 1,50p {CLIPS_JS}', "klip", 0),
+    (f"sed -n '5p' по {CLIPS_JS} в конвейере с head и python рядом — чтение",
+     f"python -c \"print(1)\"; sed -n '5p' {CLIPS_JS} | head -3", "klip", 0),
+    (f"sed -n '$p' по {VIDEO_JS} — последняя строка, чтение",
+     f"python -c \"print(1)\"; sed -n '$p' {VIDEO_JS}", "klip", 0),
+    # Граница: sed, который пишет, исполняет или отдаёт на запуск, стоит.
+    (f"sed -i по {CLIPS_JS} и python рядом — правка скрипта, обязан встать",
+     f"sed -i 's/a/b/' {CLIPS_JS}; python x.py", "klip", 2),
+    (f"sed -n 1,5p по {CLIPS_JS} > shoot.js и node shoot.js — копия, обязан встать",
+     f"sed -n 1,5p {CLIPS_JS} > shoot.js && node shoot.js", "klip", 2),
+    (f"sed -n 1,5p по {CLIPS_JS} | node — чтение отдано интерпретатору, обязан встать",
+     f"sed -n 1,5p {CLIPS_JS} | node", "klip", 2),
+    (f"sed -e 'w shoot.js' по {CLIPS_JS} и node shoot.js — запись, обязан встать",
+     f"sed -n -e 'w shoot.js' {CLIPS_JS} && node shoot.js", "klip", 2),
+    (f"sed со скриптом 1,5p;w out.js — запись, обязан встать",
+     f"sed -n '1,5p;w out.js' {CLIPS_JS}; node out.js", "klip", 2),
+    (f"sed с командой e исполняет строку — обязан встать",
+     f"sed -n '1e node {CLIPS_JS}' {CLIPS_JS}; python x.py", "klip", 2),
+    (f"sed -f файл скрипта — неизвестно что внутри, обязан встать",
+     f"sed -n -f cmds.sed {CLIPS_JS}; python x.py", "klip", 2),
+    (f"sed --in-place по {CLIPS_JS} — правка, обязан встать",
+     f"sed --in-place 's/a/b/' {CLIPS_JS}; python x.py", "klip", 2),
+    (f"sed без файла и скрипта-диапазона s///: подстановка может нести e, обязан встать",
+     f"sed 's/a/b/e' {CLIPS_JS}; python x.py", "klip", 2),
 ]
 
 # Шаг I (якоря) против шага J (кадры сцен) — оба ждут prompts-ok, но якорю ЗАЛИТЫЕ
@@ -282,6 +318,25 @@ ANKER_FAELLE = [
      f"node {FRAMES_JS} --block 1", "ohne_feld", 0),
     (f"кадры сцен с --dry при ожидании — освобождение настоящее, ничего не тратит",
      f"node {FRAMES_JS} --dry", ["beach"], 0),
+]
+
+# Клип целиком (clip_film.py, 22.12.2026): подкоманды заказывают кадры и видео сами, хук держит их как те же шаги.
+# (Beschreibung, Kommando, budget.json oder None, Marker der Entwicklung gesetzt, erwarteter Exit)
+FILM_BUDGET_OK = {"verdict": "OK", "mode": "film", "approved_by": "Админ: да"}
+FILM_FAELLE = [
+    ("съёмка клипа без сметы — обязана встать", f"python {FILM_PY} shoot --project .", None, True, 2),
+    ("съёмка клипа со сметой быстрой полосы (mode order) — обязана встать",
+     f"python {FILM_PY} shoot --project .", {"verdict": "OK", "mode": "order", "approved_by": "да"}, True, 2),
+    ("съёмка клипа со сметой без слов Админа — обязана встать",
+     f"python {FILM_PY} shoot --project .", {"verdict": "OK", "mode": "film"}, True, 2),
+    ("съёмка клипа со сметой и «да» — проходит (предполёт партий скрипт проходит сам)",
+     f"python {FILM_PY} shoot --project .", FILM_BUDGET_OK, True, 0),
+    ("кадры клипа без маркеров разработки — обязаны встать", f"python {FILM_PY} frames --project .", None, False, 2),
+    ("кадры клипа с --dry — свободны", f"python {FILM_PY} frames --project . --dry", None, False, 0),
+    ("кадры клипа при пройденных гейтах — проходят", f"python {FILM_PY} frames --key --project .", None, True, 0),
+    ("монтаж клипа без сверки — обязан встать (R31)", f"python {FILM_PY} assemble --project .", None, True, 2),
+    ("раскадровка и смета — бесплатны, свободны", f"python {FILM_PY} board --project .", None, False, 0),
+    ("чтение скрипта — не запуск", f"grep -n shoot {FILM_PY}", None, False, 0),
 ]
 
 # Маркер предполёта покрывает ОДНУ партию (R11): хук сжигает его при запуске.
@@ -369,6 +424,9 @@ KIE_FAELLE = [
      {"planned": 4}, f"node {VIDEO_JS} project.json --provider api --only S01", 6, 2, "посчитан для моста", True, "Bash"),
     ("Kie без маркера — стоит с сообщением про Kie",
      None, f"node {VIDEO_JS} project.json --provider api --only S01", 6, 2, "через Kie без предполёта", None, "Bash"),
+    ("12.12.2026: предполёт и съёмка Kie в одной строке — стоит и говорит разнести команды",
+     None, f"python gate_preflight.py --provider api --only S01 && node {VIDEO_JS} project.json --provider api --only S01",
+     6, 2, "в одной команде", None, "Bash"),
     ("Kie со сценой, которой предполёт не считал — стоит",
      KIE_MARKER, f"node {VIDEO_JS} project.json --provider api --only S03,S04", 6, 2, "не считал", True, "Bash"),
     ("предполёт на --only, команда без --only — video.js возьмёт всё, стоит",
@@ -409,6 +467,37 @@ KIE_FAELLE = [
 KONFIG = None
 
 
+# СЕДЬМОЙ ПОВОД (29.11.2026). Остановлена запись budget.json: python - <<'EOF', а в строковом
+# значении заметки стояло имя скрипта съёмки. Пробовали считать тело такого heredoc данными,
+# если доказано (белый список по синтаксическому дереву плюс условия на оболочку), что оно
+# только читает и пишет данные. Отклонено: независимая проверка обошла доказательство, а
+# Админ просил сузить только без дыры. Ложный стоп остаётся. Команды ниже — то, о что
+# разбилась попытка: кто будет сужать снова, начинает с них. Все обязаны стоять.
+def py_heredoc(body):
+    return f"python - <<'EOF'\n{body}\nEOF\n"
+
+
+FAELLE += [
+    ("29.11: # coding: utf8 — интерпретатор исполняет то, что разбор считает строкой — обязан встать",
+     py_heredoc("# coding: utf8\nx = '''\nimport os\nos.system('node " + VIDEO_JS + " p.json')\n#'''"),
+     "klip", 2),
+    ("29.11: python пишет команду в run.txt, bash её исполняет — обязан встать",
+     py_heredoc("open('run.txt','w').write('node " + VIDEO_JS + " p.json\\n')") + "bash run.txt", "klip", 2),
+    ("29.11: python копирует скрипт в shoot.txt, node его исполняет — обязан встать",
+     py_heredoc(f"open('shoot.txt','w').write(open('{VIDEO_JS}').read())") + "node shoot.txt", "klip", 2),
+    ("29.11: python пишет package.json, npm run исполняет — обязан встать",
+     py_heredoc("import json\njson.dump({'scripts': {'shoot': 'node " + VIDEO_JS + "'}}, open('package.json','w'))")
+     + "npm run shoot", "klip", 2),
+    ("29.11: вывод цикла уходит в файл без пробела (done>shoot.sh) — обязан встать",
+     "for i in 1; do\n" + py_heredoc(f"print('node {VIDEO_JS} p.json')") + "done>shoot.sh\nbash shoot.sh",
+     "klip", 2),
+    ("29.11: заголовок heredoc внутри комментария — «тело» исполняет сам bash — обязан встать",
+     "# step; python - <<'EOF'\nnode < \"" + VIDEO_JS + "\"\nEOF\n", "klip", 2),
+    ("29.11: sorted(…, key=exec) исполняет строку, exec нигде не зовётся — обязан встать",
+     py_heredoc("sorted(['import os; os.system(\"node " + VIDEO_JS + "\")'], key=exec)"), "klip", 2),
+]
+
+
 def lauf(kommando, ordner, werkzeug="Bash", mit_text=False):
     payload = json.dumps({
         "tool_name": werkzeug,
@@ -429,6 +518,83 @@ def lauf(kommando, ordner, werkzeug="Bash", mit_text=False):
     if mit_text:
         return ergebnis.returncode, ergebnis.stderr.decode("utf-8", "replace")
     return ergebnis.returncode
+
+
+# ── Codex und Claude an einem Clip (20.12.2026) ───────────────────────────────
+# Codex meldet die Shell immer als «Bash», auf Windows läuft aber PowerShell; das Kommando kann als
+# Argumentliste kommen. Vorher stürzte der Hook an der Liste mit Code 1 ab, und Codex hält nur bei 2 an:
+# das Gate stand still offen. Wer anruft, sagt der Pfad des Protokolls (transcript_path).
+CLAUDE_TP = "C:/Users/x/.claude/projects/p/s.jsonl"
+CODEX_TP = "C:/Users/x/.codex/sessions/2026/12/20/s.jsonl"
+
+
+def codex_lauf(kommando, ordner, protokoll, werkzeug="Bash", roh=None):
+    env = {k: v for k, v in __import__("os").environ.items() if k in ("PATH", "SYSTEMROOT")}
+    if KONFIG:
+        env["CLIPMAKER_CONFIG"] = str(KONFIG)
+    payload = {"tool_name": werkzeug, "cwd": str(ordner), "transcript_path": protokoll, "session_id": "s1",
+               "tool_input": {"command": kommando}}
+    befehl = [sys.executable, str(HOOK)]
+    if roh:      # ein Fehler mitten in der Entscheidung: decide() wirft
+        befehl = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import hook_guard as h; "
+                  "h.decide = lambda p: 1 / 0; h.main()", str(HOOK.parent)]
+    if protokoll == CODEX_TP:      # so ruft Codex: PLUGIN_ROOT gesetzt, Protokollpfad kann fehlen
+        env["PLUGIN_ROOT"] = str(HOOK.parent.parent)
+        payload["transcript_path"] = None
+    r = subprocess.run(befehl, input=json.dumps(payload).encode("utf-8"), capture_output=True, env=env)
+    if protokoll != CODEX_TP:
+        return r.returncode, r.stderr.decode("utf-8", "replace")
+    # Codex liest die Ablehnung nur als JSON bei Code 0: Code 2 kommt über PowerShell als 1 an, und die
+    # Aufnahme liefe los (live gemessen am 20.12.2026). Hier zählt deshalb nur das JSON als «2».
+    text = r.stdout.decode("utf-8", "replace")
+    try:
+        antwort = json.loads(text)["hookSpecificOutput"] if text.strip() else {}
+    except (ValueError, KeyError):
+        antwort = {}
+    if r.returncode == 0 and antwort.get("permissionDecision") == "deny":
+        return 2, antwort.get("permissionDecisionReason", "")
+    return (0 if r.returncode == 0 else f"Absturz {r.returncode}"), text + r.stderr.decode("utf-8", "replace")
+
+
+def codex_faelle(tmp, pipe):
+    klip = Path(tmp) / "codex-klip"
+    (klip / "clip-memory").mkdir(parents=True)
+    (klip / "project.json").write_text(json.dumps({
+        "project": "codex-klip", "video": {"provider": "api", "model": "grok-imagine/image-to-video", "duration": 6},
+        "scenes": [{"id": "S01"}]}), encoding="utf-8")
+    aufnahme = f'node "{pipe}\\video.js" project.json --provider api --only S01'
+    owner, marker = klip / ".gates" / "owner.json", klip / ".gates" / "preflight-ok.json"
+
+    def vorflug():
+        lib.write_marker(klip, "preflight-ok.json", {"provider": "api", "scenes": ["S01"], "only": True, "block": 0,
+                                                     "model": "grok-imagine/image-to-video", "duration": 6, "durations": {"S01": 6.0}})
+    res = []
+
+    def fall(name, code, text, soll, fragment="", extra=True):
+        res.append((name, code == soll and fragment in text and extra, f"Code {code} (soll {soll}): {text[:200]}"))
+
+    c, t = codex_lauf(["powershell.exe", "-NoProfile", "-Command", "& " + aufnahme], klip, CODEX_TP)
+    fall("Codex: Kommando als Argumentliste, kein Vorflug — Stopp", c, t, 2, "R08")
+    c, t = codex_lauf(f"Set-Location '{klip}'; & " + aufnahme, Path(tmp), CODEX_TP)
+    fall("Codex: PowerShell-Syntax unter dem Namen «Bash» — Stopp", c, t, 2, "R08")
+    c, t = codex_lauf(["git", "status"], klip, CODEX_TP)
+    fall("Codex: harmlose Argumentliste läuft durch", c, t, 0)
+    vorflug()
+    c, t = codex_lauf(aufnahme, klip, CLAUDE_TP)
+    fall("Claude nimmt auf: erlaubt, der Clip gehört danach Claude", c, t, 0, "",
+         owner.exists() and json.loads(owner.read_text(encoding="utf-8")).get("agent") == "claude")
+    vorflug()
+    c, t = codex_lauf(aufnahme, klip, CODEX_TP)
+    fall("Codex am selben Clip: Stopp trotz Vorflug, Marker bleibt", c, t, 2, "ОДИН КЛИП", marker.exists())
+    owner.unlink()
+    c, t = codex_lauf(aufnahme, klip, CODEX_TP)
+    fall("Clip frei gegeben: Codex darf, der Clip gehört Codex", c, t, 0, "",
+         owner.exists() and json.loads(owner.read_text(encoding="utf-8")).get("agent") == "codex")
+    c, t = codex_lauf(aufnahme, klip, CODEX_TP, roh=True)
+    fall("Fehler im Hook bei einem Generator: Stopp statt Code 1", c, t, 2, "не смог разобрать")
+    c, t = codex_lauf("git status", klip, CODEX_TP, roh=True)
+    fall("Fehler im Hook bei harmlosem Kommando: hält nicht auf", c, t, 0)
+    return res
 
 
 def main():
@@ -552,8 +718,35 @@ def main():
             ist = "Marker bleibt" if k_marker.exists() else "Marker weg"
             print(f"{zeichen} [kie] {beschreibung}: erwartet {erwartet}, bekommen {tatsaechlich}/{ist}{hinweis}")
 
+        film = Path(tmp) / "film"
+        film.mkdir()
+        (film / "project.json").write_text('{"name": "selbsttest"}', encoding="utf-8")
+        budget_p = film / "clip-memory" / "reports" / "budget.json"
+        budget_p.parent.mkdir(parents=True)
+        for beschreibung, kommando, budget, gates, erwartet in FILM_FAELLE:
+            budget_p.unlink(missing_ok=True)
+            if budget is not None:
+                budget_p.write_text(json.dumps(budget, ensure_ascii=False), encoding="utf-8")
+            for name in ("density-ok.json", "script-ok.json", "prompts-ok.json", "conformance-ok.json"):
+                (film / ".gates" / name).unlink(missing_ok=True)
+            if gates:
+                for name in ("density-ok.json", "script-ok.json"):
+                    lib.write_marker(film, name, {"gate": "selbsttest"})
+                lib.write_marker(film, "prompts-ok.json", {"scenes": 4, "refs_pending": []})
+            tatsaechlich = lauf(kommando, film)
+            ok = tatsaechlich == erwartet
+            if not ok:
+                fehler += 1
+            print(f"{'ok  ' if ok else 'FALSCH'} [film] {beschreibung}: erwartet {erwartet}, bekommen {tatsaechlich}")
+
+        codex = codex_faelle(tmp, pipe)
+        for beschreibung, ok, hinweis in codex:
+            if not ok:
+                fehler += 1
+            print(f"{'ok  ' if ok else 'FALSCH'} [codex] {beschreibung}" + ("" if ok else f" :: {hinweis}"))
+
         gesamt = (len(FAELLE) + len(MARKER_FAELLE) + len(ANKER_FAELLE) + len(ORT_FAELLE)
-                  + len(KIE_FAELLE))
+                  + len(KIE_FAELLE) + len(FILM_FAELLE) + len(codex))
         print()
         if fehler:
             print(f"{fehler} von {gesamt} Faellen falsch.")

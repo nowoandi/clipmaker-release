@@ -15,7 +15,15 @@
 #   6. длительность: число; длиннее предела формата — предупреждение;
 #   7. для ad: слоган и крючок обязательны;
 #   8. aspect — формат кадра (3:4 по умолчанию, 1:1, 9:16) и согласие с project.json: паспорт решает,
-#      project.json исполняет, расхождение значит, что кадры уйдут в генерацию не в том формате.
+#      project.json исполняет, расхождение значит, что кадры уйдут в генерацию не в том формате;
+#   9. price (необязательно): обычная цена и скидка ровно одним способом — новая цена, процент или
+#      сумма; остальные числа считает гейт; срок акции не прошёл;
+#  10. rating (необязательно): оценка до 5, число отзывов, ссылка на страницу и дата, когда сняли.
+#
+# Пункты 9 и 10 добавлены 28.11.2026: схемам «цена» и «оценка» (shared/ads/06-scene-schemes.md) числа
+# было брать неоткуда. Админ в тот день: «перепроверь ещё раз, закрылись все проблемы или нет, и
+# доделывай»; сами поля и их правила — вывод сессии, не его требование. Блок пуст — гейт его не трогает.
+# Блок заполнен — проверяется строго: число в кадре, которое расходится с магазином, хуже ролика без числа.
 #
 #   python gate_product.py --project <папка> [--apply-aspect]
 #
@@ -23,6 +31,9 @@
 #
 # Успех пишет маркер .gates/product-ok.json. Провал — exit 2.
 import argparse
+import datetime
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +46,104 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp"}
 # Предел длины — ориентир, не закон: источники для него — внешний разбор и ТЗ Админа
 # 10.10.2026 («короткие вставки»). Превышение — предупреждение.
 SOFT_MAX_SEC = {"card": 15, "ad": 30}
+# Оценка на площадке меняется. Порог свежести — ориентир, не замер; старше — предупреждение.
+RATING_FRESH_DAYS = 30
+
+
+def _filled(block):
+    """Блок паспорта заполнен, если в нём есть хоть одно непустое значение.
+    Скаффолд кладёт в паспорт пустой каркас из шаблона — блоком он не считается."""
+    return isinstance(block, dict) and any(v not in (None, "", [], {}) for v in block.values())
+
+
+def _num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _day(text):
+    """«2026-12-01» или «2026-12-01T23:59:00+01:00» → date; None, если дата не разобралась."""
+    try:
+        return datetime.date.fromisoformat(str(text).strip()[:10])
+    except ValueError:
+        return None
+
+
+def price_numbers(pr):
+    """Числа цены из блока price: (числа или None, проблемы, предупреждения).
+
+    Все числа выводятся из одной обычной цены: новая цена, процент и экономия в кадре не могут
+    разойтись. Метод — схема 4 в shared/ads/06-scene-schemes.md (источник: OpenMotion, sale-promo)."""
+    problems, warnings = [], []
+    was = pr.get("was")
+    if not _num(was) or was <= 0:
+        return None, [f"price.was: «{was}» — нужна обычная цена, положительное число"], warnings
+    given = [k for k in ("now", "percent", "amount") if pr.get(k) not in (None, "")]
+    if len(given) != 1:
+        return None, [f"price: скидка задана {len(given)} способами ({', '.join(given) or 'ни одним'}) — нужен "
+                      f"ровно один из now, percent, amount; остальное считает гейт, иначе числа в кадре разойдутся"], warnings
+    key, val = given[0], pr[given[0]]
+    if not _num(val):
+        return None, [f"price.{key}: «{val}» — нужно число"], warnings
+    if key == "percent":
+        if not 1 <= val <= 95:
+            return None, [f"price.percent: {val:g} — допустимо от 1 до 95"], warnings
+        now, percent = round(was * (100 - val) / 100, 2), val
+        warnings.append(f"новая цена {now:.2f} посчитана из процента: сверь с ценой в магазине до цента "
+                        f"(надёжнее записать её в price.now)")
+    else:
+        now = val if key == "now" else round(was - val, 2)
+        if not 0 < now < was:
+            return None, [f"price.{key}: новая цена {now:g} должна быть больше нуля и меньше обычной {was:g}"], warnings
+        # Процент округляется ВНИЗ: скидку нельзя показать больше настоящей.
+        percent = math.floor((was - now) / was * 100 + 1e-9)
+        if percent < 1:
+            warnings.append("скидка меньше 1 %: в кадре показывать сумму, а не процент")
+
+    cur = str(pr.get("currency") or "").strip()
+    if not re.fullmatch(r"[A-Z]{3}", cur):
+        problems.append(f"price.currency: «{cur}» — нужен код валюты из трёх заглавных букв (EUR, RUB)")
+    code = str(pr.get("code") or "").strip()
+    if code and not re.fullmatch(r"[A-Z0-9-]{3,16}", code):
+        problems.append(f"price.code: «{code}» — от 3 до 16 знаков: заглавные латинские буквы, цифры, дефис")
+    deadline = str(pr.get("deadline") or "").strip()
+    if not deadline:
+        warnings.append("price.deadline пусто: скидка без срока. Проверь, что это постоянная цена, а не акция")
+    else:
+        day = _day(deadline)
+        if day is None:
+            problems.append(f"price.deadline: «{deadline}» — нужна дата ГГГГ-ММ-ДД")
+        elif day < datetime.date.today():
+            problems.append(f"price.deadline: {day.isoformat()} уже прошёл — ролик звал бы на закончившуюся акцию")
+    if not str(pr.get("source") or "").strip():
+        warnings.append("price.source пусто: не записано, откуда цена (ссылка на карточку или дата прайса)")
+    if problems:
+        return None, problems, warnings
+    return ({"was": was, "now": now, "percent": percent, "saving": round(was - now, 2), "currency": cur},
+            problems, warnings)
+
+
+def rating_problems(rt):
+    """(проблемы, предупреждения) для блока rating. Оценка без ссылки и даты — обещание, а не факт."""
+    problems, warnings = [], []
+    value = rt.get("value")
+    if not _num(value) or not 0 < value <= 5:
+        problems.append(f"rating.value: «{value}» — нужна оценка больше 0 и не больше 5, как на площадке, "
+                        f"без округления")
+    count = rt.get("count")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+        problems.append(f"rating.count: «{count}» — нужно целое число отзывов, от одного")
+    if not str(rt.get("source") or "").strip():
+        problems.append("rating.source: пусто — нужна ссылка на страницу с оценкой. Оценка без подтверждения — "
+                        "обещание, а не факт")
+    day, today = _day(rt.get("date") or ""), datetime.date.today()
+    if day is None:
+        problems.append(f"rating.date: «{rt.get('date')}» — нужна дата, когда оценку сняли с площадки (ГГГГ-ММ-ДД)")
+    elif day > today:
+        problems.append(f"rating.date: {day.isoformat()} — дата в будущем")
+    elif (today - day).days > RATING_FRESH_DAYS:
+        warnings.append(f"оценка снята {(today - day).days} дн. назад: на площадке она могла измениться, "
+                        f"сними заново перед сборкой")
+    return problems, warnings
 
 
 def check(pdir):
@@ -120,6 +229,18 @@ def check(pdir):
                          ("hook", "крючок — что происходит в первые секунды ролика")):
             if not str(offer.get(key) or "").strip():
                 problems.append(f"offer.{key}: пусто — для рекламного ролика обязателен ({why})")
+
+    for key in ("price", "rating"):
+        if p.get(key) is not None and not isinstance(p.get(key), dict):
+            problems.append(f"{key}: ожидался блок с полями, как в shared/ads/product-template.json")
+    if _filled(p.get("price")):
+        _, pp, pw = price_numbers(p["price"])
+        problems += pp
+        warnings += pw
+    if _filled(p.get("rating")):
+        rp, rw = rating_problems(p["rating"])
+        problems += rp
+        warnings += rw
     return problems, warnings
 
 
@@ -154,8 +275,16 @@ def main():
     lib.write_marker(pdir, "product-ok.json",
                      {"gate": "product", "format": p.get("format"), "photos": len(p.get("photos") or []),
                       "aspect": lib.ad_aspect(p)[0]})
+    extra = ""
+    if _filled(p.get("price")):
+        n = price_numbers(p["price"])[0]
+        extra += (f" Цена: было {n['was']:.2f}, стало {n['now']:.2f} {n['currency']}, скидка {n['percent']:g} %, "
+                  f"экономия {n['saving']:.2f}.")
+    if _filled(p.get("rating")):
+        r = p["rating"]
+        extra += f" Оценка: {r['value']:g} из 5, отзывов {r['count']}, снята {str(r['date']).strip()[:10]}."
     lib.ok(f"паспорт товара принят: {p.get('name')} · {p.get('format')} · {lib.ad_aspect(p)[0]} · "
-           f"{len(p.get('photos') or [])} фото. Можно придумывать ролик.")
+           f"{len(p.get('photos') or [])} фото. Можно придумывать ролик.{extra}")
 
 
 if __name__ == "__main__":

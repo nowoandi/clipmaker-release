@@ -218,7 +218,8 @@ def main():
 
     out_dir = Path(args.out_dir) if args.out_dir else pdir / "output"
     out_dir.mkdir(parents=True, exist_ok=True)
-    slug = pdir.name
+    # resolve: при --project . имя пустое, и файлы выходили «-suno.mp4» (12.12.2026, «Lima»).
+    slug = pdir.resolve().name or "clip"
     full = out_dir / f"{slug}-suno.mp4"
     upload = out_dir / f"{slug}-suno-upload.mp4"
 

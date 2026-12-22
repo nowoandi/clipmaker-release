@@ -353,6 +353,48 @@ def hook_window(grid):
         raise ValueError(f"grid.json → hook: конец окна {end} с за концом трека {duration} с")
     return {"start": start, "end": end, "length": end - start}
 
+def shot_spans(grid, shots, window=None):
+    """Секунды трека каждого плана: [(start, end, exact)], по порядку shots (только включённые!).
+
+    Считается по массиву долей grid.beats[], а не «доли × длина доли»: на живых клипах линейный
+    счёт уезжает до 1,37 с (замер 11.12.2026, <проект>), по массиву — до 0,005 с со второго плана.
+    Первый план начинается с начала окна hook или с 0 и забирает затакт; следующие — с доли
+    i0 + накопленные доли. exact=False, если массива нет или он не покрывает план: тогда начало
+    досчитано линейно, и проверка удара по такому плану только предупреждает.
+    """
+    beat = float(grid.get("beat") or 0)
+    origin = window["start"] if window else 0.0
+    end_all = window["end"] if window else float(grid.get("duration") or 0)
+    arr = grid.get("beats")
+    if not (isinstance(arr, list) and arr and all(isinstance(x, (int, float)) for x in arr)):
+        arr = None
+    i0 = None
+    if arr:
+        import bisect
+        i0 = bisect.bisect_left(arr, origin - 0.05)
+        # массив, который начинается далеко от начала клипа, — не та сетка (бывают выписки одного окна)
+        if i0 >= len(arr) or (beat and arr[i0] - origin > 2 * beat):
+            arr = None
+    starts, cum = [], 0
+    for s in shots:
+        if not starts:
+            starts.append((origin, bool(arr)))
+        else:
+            k = (i0 or 0) + cum
+            if arr and k < len(arr):
+                starts.append((float(arr[k]), True))
+            elif arr and beat:
+                starts.append((float(arr[-1]) + (k - len(arr) + 1) * beat, False))
+            else:
+                starts.append((origin + cum * beat, False))
+        b = s.get("beats")
+        cum += b if isinstance(b, int) and b > 0 else 0
+    spans = []
+    for i, (st, ex) in enumerate(starts):
+        en = starts[i + 1][0] if i + 1 < len(starts) else (end_all or st + (shots[i].get("beats") or 0) * beat)
+        spans.append((st, en, ex))
+    return spans
+
 def hook_hint(grid):
     """Строка-предупреждение, если блок hook в grid.json есть, а окна в нём нет."""
     h = grid.get("hook")

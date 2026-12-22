@@ -168,6 +168,186 @@ def reality_checks():
     return res
 
 
+# ── Швы, состояния, направление, удар (R44, 0.8.59, 11.12.2026) ─────────────────────────────────
+# Все поля необязательные: старый шот-лист обязан пройти как прежде (замер до/после на 23 живых проектах —
+# 0 расхождений). Синтетика: 4 плана по 4 доли, доля 0,5 с → S01 0–2, S02 2–4, S03 4–6, S04 6–8 с.
+SEAM_BRIEF = {"anchors": [
+    {"name": "vase", "what": "ваза с цветами",
+     "states": [{"id": "intact", "method": "own_ref", "what_ru": "ваза целая"},
+                {"id": "broken", "method": "i2i", "ref": "vase_broken", "what_ru": "осколки на полу"}]},
+    {"name": "hero", "what": "герой"}]}
+BEATS = [i * 0.5 for i in range(16)]
+J = lambda after, **kw: {"after": after, "via": "same_take", "keep_ru": "сторона взгляда", **kw}
+
+SEAM_CASES = [
+    # (описание, поля клипа, {индекс плана: поля}, поля grid, код, фраза; «!фраза» — фразы быть не должно)
+    ("старый шот-лист без новых полей — как прежде", {}, {}, {}, 0, "!шов"),
+    ("шов с via и keep_ru — проходит", {"joints": [J("S02", kind="match")]}, {}, {}, 0, "!шов после"),
+    ("шов без via — стоп", {"joints": [{"after": "S02", "keep_ru": "рука"}]}, {}, {}, 2, "via"),
+    ("шов с kind вне словаря — стоп", {"joints": [J("S02", kind="dissolve")]}, {}, {}, 2, "kind"),
+    ("шов после несуществующего плана — стоп", {"joints": [J("S09")]}, {}, {}, 2, "нет в шот-листе"),
+    ("шов после последнего плана — стоп", {"joints": [J("S04")]}, {}, {}, 2, "последний план"),
+    ("шов без keep_ru — стоп", {"joints": [{"after": "S01", "via": "cutaway"}]}, {}, {}, 2, "keep_ru"),
+    ("шов после выключенного плана — предупреждение", {"joints": [J("S04")]},
+     {3: {"enabled": False}}, {}, 0, "выключен"),
+    ("состояние, которого у якоря нет — стоп", {},
+     {0: {"anchors": ["vase"], "states": {"vase": "burnt"}}}, {}, 2, "нет состояния"),
+    ("состояние у якоря без списка states — стоп", {},
+     {0: {"anchors": ["hero"], "states": {"hero": "wet"}}}, {}, 2, "нет списка states"),
+    ("смена состояния без шва — предупреждение", {},
+     {0: {"anchors": ["vase"], "states": {"vase": "intact"}},
+      2: {"anchors": ["vase"], "states": {"vase": "broken"}}}, {}, 0, "меняет состояние"),
+    ("смена состояния через шов — тишина", {"joints": [J("S02", via="shared_ref")]},
+     {0: {"anchors": ["vase"], "states": {"vase": "intact"}},
+      2: {"anchors": ["vase"], "states": {"vase": "broken"}}}, {}, 0, "!меняет состояние"),
+    ("переход внутри плана a>b, дальше b — тишина", {},
+     {0: {"anchors": ["vase"], "states": {"vase": "intact>broken"}},
+      1: {"anchors": ["vase"], "states": {"vase": "broken"}}}, {}, 0, "!меняет состояние"),
+    ("dir вне словаря — стоп", {}, {0: {"dir": "left"}}, {}, 2, "dir"),
+    ("разворот движения без шва — предупреждение", {},
+     {0: {"dir": "l2r"}, 1: {"dir": "r2l"}}, {}, 0, "развернулось"),
+    ("hit на событие без id — стоп", {}, {1: {"hit": "kick_9"}},
+     {"events": [{"t": 3.0, "what": "старая форма без id"}]}, 2, "нет события"),
+    ("hit секундой внутри плана — тишина", {}, {1: {"hit": 3.0}}, {"beats": BEATS}, 0, "!удар"),
+    ("hit событием рядом со старыми events — проходит", {}, {2: {"hit": "drop"}},
+     {"beats": BEATS, "events": [{"t": 1.0, "what": "старая"}, {"id": "drop", "t": 5.0, "kind": "drop"}]},
+     0, "!удар"),
+    ("удар на 0,1 с раньше начала плана — в допуске", {}, {1: {"hit": 1.9}}, {"beats": BEATS}, 0, "!удар"),
+    ("удар дальше доли при точной сетке — стоп", {}, {1: {"hit": 6.5}}, {"beats": BEATS}, 2, "вне плана"),
+    ("удар вне плана без массива долей — только предупреждение", {}, {1: {"hit": 6.5}}, {}, 0,
+     "сетка неточная"),
+]
+
+
+def seam_checks():
+    res = []
+    for desc, clip, shots, grid_kw, want, frag in SEAM_CASES:
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            make_project(root, "concept")
+            mem = root / "clip-memory"
+            (mem / "canon").mkdir()
+            (mem / "canon" / "anchor-brief.json").write_text(json.dumps(SEAM_BRIEF, ensure_ascii=False),
+                                                             encoding="utf-8")
+            p = mem / "script" / "shotlist.json"
+            sl = json.loads(p.read_text(encoding="utf-8"))
+            sl.update(clip)
+            for i, kw in shots.items():
+                sl["shots"][i].update(kw)
+                if kw.get("anchors"):
+                    sl["shots"][i].pop("anchors_free", None)
+            p.write_text(json.dumps(sl, ensure_ascii=False), encoding="utf-8")
+            g = dict(GRID, **grid_kw)
+            (mem / "song" / "grid.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+            code, out = run_script(root)
+            low = out.lower()
+            hit = (frag[1:].lower() not in low) if frag.startswith("!") else (frag.lower() in low)
+            ok = code == want and hit
+            if want == 0:
+                ok = ok and (root / ".gates" / "script-ok.json").exists()
+            res.append((desc, ok, out))
+    # Окно hook: удар считается в секундах трека, интервал плана — от начала окна.
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        make_project(root, "concept")
+        mem = root / "clip-memory"
+        g = {"beat": 0.5, "duration": 30.0, "hook": {"start": 10.0, "end": 18.0},
+             "beats": [i * 0.5 for i in range(60)], "sections": [{"name": "verse", "start": 0, "end": 30}]}
+        (mem / "song" / "grid.json").write_text(json.dumps(g), encoding="utf-8")
+        p = mem / "script" / "shotlist.json"
+        for hit, want, desc in ((11.0, 0, "hook: удар 11 с в первом плане окна 10–12 с — проходит"),
+                                (15.0, 2, "hook: удар 15 с на первом плане окна — стоп")):
+            sl = json.loads(p.read_text(encoding="utf-8"))
+            sl["shots"][0]["hit"] = hit
+            p.write_text(json.dumps(sl, ensure_ascii=False), encoding="utf-8")
+            code, out = run_script(root)
+            res.append((desc, code == want, out))
+    # Плотность: картинка состояния (states[].ref) — тот же предмет, не новая установка.
+    import gate_density
+    with tempfile.TemporaryDirectory() as t:
+        mem = Path(t) / "clip-memory"
+        (mem / "canon").mkdir(parents=True)
+        (mem / "canon" / "anchor-brief.json").write_text(json.dumps(SEAM_BRIEF, ensure_ascii=False),
+                                                         encoding="utf-8")
+        got = gate_density._setups(mem, {"canon": {"refs": {"vase": "u1", "vase_broken": "u2", "hero": "u3"}}})
+        res.append(("плотность: картинка состояния не считается новой установкой",
+                    got == {"vase", "hero"}, str(sorted(got))))
+    return res
+
+
+# ── Библия клипа (bible.py, 0.8.59) ─────────────────────────────────────────────────────────────
+# Книга-питч из файлов проекта: собирается без сети, картинки внутри, пропуски названы, а не скрыты.
+
+def bible_checks():
+    res = []
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t) / "proj"
+        root.mkdir()
+        make_project(root, "narrative")
+        mem = root / "clip-memory"
+        (mem / "canon").mkdir()
+        (mem / "canon" / "anchor-brief.json").write_text(json.dumps(SEAM_BRIEF, ensure_ascii=False), encoding="utf-8")
+        (mem / "00-brief.md").write_text("# Бриф · Тестовая песня — проба\n", encoding="utf-8")
+        p = mem / "script" / "shotlist.json"
+        sl = json.loads(p.read_text(encoding="utf-8"))
+        sl["joints"] = [{"after": "S01", "via": "shared_ref", "keep_ru": "ваза на столе слева"}]
+        for i, anc in ((0, ["vase"]), (1, ["hero"])):
+            sl["shots"][i]["anchors"] = anc
+            sl["shots"][i].pop("anchors_free", None)
+        sl["shots"][2]["src"] = sl["shots"][3]["src"] = "T1"
+        sl["shots"][0]["src"], sl["shots"][1]["src"] = "S01", "S02"
+        sl["sources"] = {k: {"desc": "d"} for k in ("S01", "S02", "T1")}
+        p.write_text(json.dumps(sl, ensure_ascii=False), encoding="utf-8")
+        # 12.12.2026, «Lima»: «да» на текст, «нет» на первые картинки — лист без картинок назван
+        out0 = Path(t) / "bible0.html"
+        run_py("bible.py", "--project", str(root), "--out", str(out0))
+        page0 = out0.read_text(encoding="utf-8") if out0.exists() else ""
+        res.append(("библия: ни одной картинки — первым пунктом «да дадут на слова»",
+                    "«да» дадут на слова" in page0, ""))
+        png = None
+        try:
+            from PIL import Image
+            (root / "frames").mkdir()
+            (root / "anchors").mkdir()
+            Image.new("RGB", (64, 36), (200, 120, 60)).save(root / "frames" / "S01.png")
+            Image.new("RGB", (64, 36), (60, 120, 200)).save(root / "frames" / "S02.png")
+            Image.new("RGB", (40, 40), (90, 90, 90)).save(root / "anchors" / "vase.png")
+            png = True
+        except Exception:
+            png = False
+        out = Path(t) / "bible.html"
+        code, txt = run_py("bible.py", "--project", str(root), "--out", str(out))
+        page = out.read_text(encoding="utf-8") if out.exists() else ""
+        res.append(("библия: собирается, exit 0, файл есть", code == 0 and bool(page), txt))
+        res.append(("библия: название песни из брифа, а не имя папки", "Тестовая песня" in page, txt))
+        res.append(("библия: все разделы на месте",
+                    all(k in page for k in ("ЛИСТ РЕШЕНИЯ", "ВИЗУАЛЬНЫЙ КАНОН", "РАСКАДРОВКА",
+                                            "ШВЫ И УДАРЫ", "ПРОВЕРКА КОМПЛЕКТА")), ""))
+        res.append(("библия: без сметы — так и сказано, денег до сметы не тратим", "budget.json нет" in page, ""))
+        if png:
+            res.append(("библия: картинки внутри (data:image), сеть не нужна",
+                        "data:image/" in page and 'src="http' not in page, ""))
+            res.append(("библия: пропуск назван — кадры 2 из 4, нет картинки якоря hero",
+                        "2 из 4" in page and "якорь hero: картинки нет" in page, ""))
+            Image.new("RGB", (64, 36), (10, 160, 10)).save(root / "frames" / "T1.png")
+            code, txt = run_py("bible.py", "--project", str(root), "--out", str(out))
+            page = out.read_text(encoding="utf-8")
+            res.append(("библия: один кадр на два плана подписан как общий кадр источника",
+                        "общий для S03, S04" in page, txt))
+            res.append(("библия: якорь без записи о приёмке назван в «смотреть до да»",
+                        "без записи о приёмке" in page and "vase" in page, ""))
+            (mem / "refs" / "andrey").mkdir(parents=True)
+            Image.new("RGB", (48, 48), (240, 200, 120)).save(mem / "refs" / "andrey" / "mood-1.png")
+            code, txt = run_py("bible.py", "--project", str(root), "--out", str(out))
+            page = out.read_text(encoding="utf-8")
+            res.append(("библия: картинки настроения из clip-memory/refs на листе решения",
+                        "Настроение — смотреть до «да»" in page and "refs/andrey/mood-1.png" in page
+                        and "дадут на слова" not in page, txt))
+        code2, txt2 = run_py("bible.py", "--project", str(Path(t) / "nothing"), "--out", str(Path(t) / "x.html"))
+        res.append(("библия: папка без clip-memory — отказ", code2 == 2, txt2))
+    return res
+
+
 # ── Формат hook: ролик под окно трека (12.10.2026) ────────────────────────────────────────────
 # Повод — Suno-hook <проект>: 4 плана на 22,41 с при треке 219,96 с, gate_script
 # сверял сумму с треком, gate_density требовал норму полного клипа, а без шот-листа писал маркер.
@@ -368,6 +548,42 @@ def ad_checks(ffmpeg):
     code, out = gp({**PASSPORT_OK, "photos": PASSPORT_OK["photos"][:1]})
     rec("гейт товара: одно фото — принят, но с предупреждением", code == 0 and "[~]" in out)
 
+    # ── цена и оценка: необязательные блоки паспорта (28.11.2026) ──
+    import datetime as _dt
+    today = _dt.date.today().isoformat()
+    price = {"was": 49.90, "currency": "EUR", "deadline": "2099-12-31", "source": "прайс"}
+    rating = {"value": 4.8, "count": 1250, "platform": "wb", "source": "https://example.com/item", "date": today}
+    code, out = gp({**PASSPORT_OK, "price": {**price, "percent": 40}})
+    rec("гейт товара: цена процентом — новая цена и экономия посчитаны из обычной (49.90 → 29.94, 19.96)",
+        code == 0 and "стало 29.94 EUR" in out and "экономия 19.96" in out and "сверь с ценой" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "price": {**price, "was": 50, "now": 30.10}})
+    rec("гейт товара: цена новой ценой — процент округлён вниз (39,8 → 39)",
+        code == 0 and "скидка 39 %" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "price": {**price, "now": 29.90, "percent": 40}})
+    rec("гейт товара: скидка задана двумя способами — отказ", code == 2 and "ровно один" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "price": {**price, "now": 59}})
+    rec("гейт товара: новая цена не меньше обычной — отказ", code == 2 and "меньше обычной" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "price": {**price, "amount": 10, "deadline": "2020-01-01"}})
+    rec("гейт товара: срок акции прошёл — отказ", code == 2 and "уже прошёл" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "price": {**price, "amount": 10, "currency": "евро"}})
+    rec("гейт товара: валюта не кодом — отказ", code == 2 and "price.currency" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "rating": rating})
+    rec("гейт товара: оценка со ссылкой и датой — принята и названа",
+        code == 0 and "Оценка: 4.8 из 5, отзывов 1250" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "rating": {**rating, "source": ""}})
+    rec("гейт товара: оценка без ссылки — отказ (обещание, а не факт)",
+        code == 2 and "rating.source" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "rating": {**rating, "value": 5.3}})
+    rec("гейт товара: оценка больше 5 — отказ", code == 2 and "rating.value" in out, out.strip()[:300])
+    code, out = gp({**PASSPORT_OK, "rating": {**rating, "date": "2020-01-01"}})
+    rec("гейт товара: старая оценка — принята с предупреждением «сними заново»",
+        code == 0 and "сними заново" in out, out.strip()[:300])
+    with tempfile.TemporaryDirectory() as t:
+        pdir = new_ad(Path(t))
+        d = json.loads((pdir / "clip-memory/product/product.json").read_text(encoding="utf-8"))
+        rec("паспорт из шаблона: блоки price и rating лежат пустым каркасом",
+            d.get("price", {}).get("was", 0) is None and d.get("rating", {}).get("value", 0) is None)
+
     # ── формат кадра: 3:4 (Админ 10.10.2026) ──
     def project_json(pdir):
         return json.loads(next(pdir.glob("project.*.json")).read_text(encoding="utf-8"))
@@ -553,29 +769,35 @@ def ad_checks(ffmpeg):
 # Цифры — из сметы того прогона: 4,5 кр./с, потолок 198, ролик 6 с = 27 кр.
 def preflight_checks():
     import contextlib
+    import datetime
     import io
     import os
+    import time
     import clip_ledger
     import gate_preflight
+    import kie_tasks
 
     results = []
 
     def rec(desc, ok, detail=""):
         results.append((desc, ok, detail))
 
-    def run(pdir, argv, balance):
-        orig_bal, orig_argv = clip_ledger.kie_balance, sys.argv
+    def run(pdir, argv, balance, task_state=None, entry=None):
+        # Состояние задачи Kie тоже подменяется: настоящий запрос ушёл бы в сеть с настоящим ключом.
+        orig_bal, orig_argv, orig_state = clip_ledger.kie_balance, sys.argv, kie_tasks.state
         clip_ledger.kie_balance = (lambda cfg: (balance, None)) if balance is not None \
             else (lambda cfg: (None, "selbsttest: без сети"))
-        sys.argv = ["gate_preflight.py", "--project", str(pdir), *argv]
+        kie_tasks.state = (lambda cfg, tid: (task_state, {"resultJson": '{"resultUrls": ["http://x/v.mp4"]}'}, None)) \
+            if task_state else (lambda cfg, tid: (None, {}, "selbsttest: без сети"))
+        sys.argv = [(entry or gate_preflight).__name__ + ".py", "--project", str(pdir), *argv]
         buf, code = io.StringIO(), 0
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                gate_preflight.main()
+                (entry or gate_preflight).main()
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 2
         finally:
-            clip_ledger.kie_balance, sys.argv = orig_bal, orig_argv
+            clip_ledger.kie_balance, sys.argv, kie_tasks.state = orig_bal, orig_argv, orig_state
         return code, buf.getvalue()
 
     env_old = {k: os.environ.get(k) for k in ("CLIPMAKER_CONFIG", "LOCALAPPDATA")}
@@ -592,8 +814,19 @@ def preflight_checks():
         try:
             n = [0]
 
+            def task_log(pdir, tasks, files=()):
+                # tasks — [(сцена, сколько часов назад создана)]; files — ролики под clips/, моложе задач.
+                (pdir / "clips").mkdir(parents=True, exist_ok=True)
+                now = datetime.datetime.now(datetime.timezone.utc)
+                (pdir / "clips" / "tasks.jsonl").write_text("".join(
+                    json.dumps({"at": (now - datetime.timedelta(hours=h)).isoformat().replace("+00:00", "Z"),
+                                "scene": sid, "taskId": f"task-{sid}"}) + "\n" for sid, h in tasks), encoding="utf-8")
+                for rel in files:
+                    (pdir / "clips" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (pdir / "clips" / rel).write_bytes(b"mp4")
+
             def case(desc, argv, want, frag="", balance=8146.1, video=None, budget="ok",
-                     spent=0.0, marker=None, stage="shoot", review="ok"):
+                     spent=0.0, marker=None, stage="shoot", review="ok", tasks=None, task_state=None, clip_files=()):
                 n[0] += 1
                 pdir = root / f"p{n[0]}"
                 v = {"provider": "bridge", "model": "grok-imagine/image-to-video", "duration": 6}
@@ -629,7 +862,9 @@ def preflight_checks():
                 if spent:
                     rows.append({"kind": "spend", "project": pdir.name, "stage": stage, "kie_spent": spent})
                 ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-                code, out = run(pdir, argv, balance)
+                if tasks:
+                    task_log(pdir, tasks, clip_files)
+                code, out = run(pdir, argv, balance, task_state)
                 mk = lib.read_marker(pdir, "preflight-ok.json", 0)
                 ok = code == want and frag in out and (want != 0 or bool(mk))
                 if ok and marker:
@@ -726,6 +961,63 @@ def preflight_checks():
                  budget={"motion": {"model": "grok-imagine/image-to-video", "ceiling_credits": 198.0,
                                     "credits_per_sec": 3.0}},
                  marker={"credits_per_clip": 18.0})
+            # 11.12.2026, «Hotel»: у HappyWan цена секунды зависит от разрешения, таблица знала одну (480p).
+            hw_video = {"model": "happywan/video", "duration": 37, "resolution": "720p"}
+            hw = {"prices": {}, "motion": {"model": "happywan/video", "ceiling_credits": 800.0}}
+            case("HappyWan 720p: цена своего разрешения из таблицы — 37 с × 20 = 740 кр., а не 370",
+                 one, 0, "720p", video=hw_video, budget=hw, marker={"batch_credits": 740.0})
+            case("HappyWan 480p: 37 с × 10 = 370 кр.", one, 0, video=dict(hw_video, resolution="480p"),
+                 budget=hw, marker={"batch_credits": 370.0})
+            case("HappyWan 720p, проект называет 10 кр./с — ВНИМАНИЕ: таблица для 720p даёт 740",
+                 one, 0, "— 740.0. Цена расходится с таблицей", video=dict(hw_video, cost_per_sec=10), budget=hw)
+            # 11.12.2026: съёмочный скрипт вышел по таймауту ожидания, задача на Kie шла дальше — повторный запуск
+            # оплатил бы сцену второй раз. Предполёт видит последнюю задачу сцены, от которой нет ролика.
+            fresh = [("S01", 1)]
+            case("задача без ролика ещё идёт на Kie — стоп, названа задача", one, 2,
+                 "задача task-S01", tasks=fresh, task_state="generating")
+            case("задача без ролика готова, но не скачана — стоп", one, 2, "готова и оплачена",
+                 tasks=fresh, task_state="success")
+            case("состояние задачи не снято — стоп, а не догадка", one, 2, "состояние не снято", tasks=fresh)
+            case("задача провалена (Kie её не списывает) — летим", one, 0, tasks=fresh, task_state="fail",
+                 marker={"new_take": ""})
+            case("--new-take с причиной — летим с предупреждением, причина в маркере",
+                 one + ["--new-take", "прежний дубль ушёл с чужим промптом"], 0, "ПРЕДУПРЕЖДЕНИЕ (--new-take)",
+                 tasks=fresh, task_state="success", marker={"new_take": "прежний дубль ушёл с чужим промптом"})
+            case("ролик задачи лежит в подпапке clips/ (прошлый этап убран в архив) — летим",
+                 one, 0, tasks=fresh, task_state="generating", clip_files=["v1-480p/S01.mp4"])
+            case("задача старше 48 ч — история, партию не держит", one, 0, tasks=[("S01", 72)],
+                 task_state="generating")
+            case("задача по сцене не из партии — партию не держит", one, 0, tasks=[("S02", 1)],
+                 task_state="generating")
+
+            # kie_tasks.py: забрать готовое без новой оплаты
+            def collect(desc, tasks, state, files, argv, want, frag, saved):
+                n[0] += 1
+                pdir = root / f"p{n[0]}"
+                lib.write_json(pdir / "project.json", {"project": pdir.name, "video": {"model": "happywan/video"},
+                                                       "scenes": [{"id": "S01"}, {"id": "S02"}]})
+                task_log(pdir, tasks)
+                for rel in files:           # дубль старше задачи: его затирать нельзя
+                    old = pdir / "clips" / rel
+                    old.write_bytes(b"old")
+                    os.utime(old, (time.time() - 7200, time.time() - 7200))
+                orig_fetch = kie_tasks.fetch
+                kie_tasks.fetch = lambda url, dest: Path(dest).write_bytes(b"new") or 3
+                try:
+                    code, out = run(pdir, argv, 0.0, state, entry=kie_tasks)
+                finally:
+                    kie_tasks.fetch = orig_fetch
+                got = sorted(x.name for x in (pdir / "clips").glob("*.mp4") if x.read_bytes() == b"new")
+                rec(f"{desc}: код {code} (ждали {want})", code == want and frag in out and got == saved, f"{got}: {out}")
+
+            collect("kie_tasks: задача готова, без --collect — названа, ничего не скачано",
+                    fresh, "success", [], [], 3, "--collect", [])
+            collect("kie_tasks --collect: готовое скачано в clips/S01.mp4",
+                    fresh, "success", [], ["--collect"], 0, "скачано", ["S01.mp4"])
+            collect("kie_tasks --collect: задача ещё идёт — код 3, новую не заказывать",
+                    fresh, "generating", [], ["--collect"], 3, "ещё идёт", [])
+            collect("kie_tasks --collect: прежний дубль на месте — новый ложится рядом под taskId, старый цел",
+                    fresh, "success", ["S01.mp4"], ["--collect"], 0, "скачано", ["S01_task-S01.mp4"])
         finally:
             for k, x in env_old.items():
                 if x is None:
@@ -806,14 +1098,71 @@ def motion_cost_checks():
     rec("--json печатает блок для budget.json → motion: потолок 524, цена секунды 4,5",
         code == 0 and block.get("ceiling_credits") == 524 and block.get("credits_per_sec") == 4.5
         and block.get("price_status") == "замер", out)
+    # 27.11.2026 (R40): цена Veo и Omni с июля–октября не сверялась, смета по ней идёт только с --stale-ok.
     code, out = cli("--model", "veo3_lite", "--duration", "8", "--scenes", "2", "--takes", "1")
+    rec("R40: цену Veo Lite не сверяли — смета не печатается, названо, где сверить",
+        code == 2 and "price-check.md" in out, out)
+    rec("R40: в монтаж идёт 44% оплаченного — названо «дорого» и длинный дубль; 80% — молчит",
+        "длинные дубли" in mp.used_share_problem(cfg, 0.44) and mp.used_share_problem(cfg, 0.8) == ""
+        and mp.used_share_problem(cfg, None) == "")
+    code, out = cli("--model", "grok-imagine/image-to-video", "--duration", "15", "--scenes", "1")
+    rec("R40: старый Grok дольше 10 с не снимает — стоп, а не цена несуществующего ролика",
+        code == 2 and "не длиннее 10" in out, out)
+    code, out = cli("--model", "grok-imagine-video-1-5-preview", "--duration", "15", "--scenes", "2", "--takes", "1",
+                    "--resolution", "720p")
+    rec("R40: Grok 1.5, дубль 15 с = 67,5 кр., два дубля 135",
+        code == 0 and "67.5" in out and "135.0" in out, out)
+    # 22.12.2026: у Grok 1.5 цена по разрешению (замер 1080p — журнал заказов Codex: 64 кр. за 8 с).
+    code, out = cli("--model", "grok-imagine-video-1-5-preview", "--duration", "8", "--scenes", "1", "--takes", "1",
+                    "--resolution", "1080p")
+    rec("Grok 1.5 1080p: ролик 8 с = 64 кр.", code == 0 and "64.0" in out, out)
+    code, out = cli("--model", "grok-imagine-video-1-5-preview", "--duration", "8", "--scenes", "1", "--takes", "1")
+    rec("Grok 1.5 без разрешения — стоп: 1080p почти вдвое дороже 720p", code == 2 and "разрешения" in out, out)
+    code, out = cli("--model", "veo3_lite", "--duration", "8", "--scenes", "2", "--takes", "1", "--stale-ok")
     rec("Veo Lite на экране: $0,30 за два ролика и ВНИМАНИЕ про прайс не нужно (статус «замер»)",
-        code == 0 and "$0.3" in out and "ВНИМАНИЕ" not in out, out)
-    code, out = cli("--model", "google/gemini-omni-flash-1-1", "--duration", "6", "--scenes", "1", "--takes", "1")
+        code == 0 and "$0.3" in out and "R23" not in out, out)
+    code, out = cli("--model", "google/gemini-omni-flash-1-1", "--duration", "6", "--scenes", "1", "--takes", "1",
+                    "--stale-ok")
     rec("цена с прайса — на экране ВНИМАНИЕ: заявлено, проверяется пилотом (R23)",
         code == 0 and "ВНИМАНИЕ" in out and "R23" in out, out)
     code, out = cli("--model", "veo3_lite", "--duration", "6", "--scenes", "1")
     rec("нет цены на экране — код 2", code == 2 and "8 с" in out, out)
+    # 11.12.2026, «Hotel»: для HappyWan 720P смета печатала цену 480P (370 вместо 740) со статусом «замер».
+    hw = "happywan/video"
+    # Статус 720p берётся из таблицы: страница, пока цену не замерили, потом замер (R23) — тест не держит одно из двух.
+    st720 = cfg["motion_prices"][hw]["by_resolution"]["720p"]["status"]
+    r720 = motion_cost.estimate(cfg, hw, 37, 1, 1.0, "720P")
+    r480 = motion_cost.estimate(cfg, hw, 37, 1, 1.0, "480p")
+    rec("HappyWan: 37 с на 720p = 740 кр. со статусом своего разрешения из таблицы, на 480p = 370 кр. «замер»",
+        r720["credits_one_take"] == 740.0 and r720["price_status"] == st720 and r720["resolution"] == "720p"
+        and r480["credits_one_take"] == 370.0 and r480["price_status"] == "замер", f"{r720} {r480}")
+    try:
+        motion_cost.estimate(cfg, hw, 37, 1, 1.0, "4k")
+        err = ""
+    except mp.NoPrice as e:
+        err = str(e)
+    rec("HappyWan: разрешения 4k в таблице нет — стоп, а не цена соседнего", "480p, 720p, 1080p" in err, err)
+    rec("Grok без by_resolution: разрешение проекта цену не меняет",
+        motion_cost.estimate(cfg, grok, 6, 1, 1.0, "720p")["credits_per_clip"] == 27.0)
+    code, out = cli("--model", hw, "--duration", "37", "--scenes", "1", "--takes", "1")
+    rec("HappyWan без разрешения — смета не считается", code == 2 and "зависит от разрешения" in out, out)
+    code, out = cli("--model", hw, "--duration", "37", "--scenes", "1", "--takes", "1", "--resolution", "720p")
+    rec("HappyWan --resolution 720p на экране: 740 кр. и ВНИМАНИЕ про прайс (R23)",
+        code == 0 and "740.0" in out and "R23" in out and "· 720p ·" in out, out)
+    with tempfile.TemporaryDirectory() as t:
+        lib.write_json(Path(t) / "project.json", {"project": "hw", "scenes": [{"id": "t01"}], "video": {
+            "model": hw, "duration": 37, "resolution": "720p", "cost_per_sec": 10}})
+        code, out = cli("--project", t, "--takes", "1")
+        code_j, out_j = cli("--project", t, "--takes", "1", "--json")
+    rec("проект называет 10 кр./с при 720p — смета 740 по таблице и ВНИМАНИЕ о расхождении с ценой проекта",
+        code == 0 and "740.0" in out and "video.cost_per_sec = 10" in out, out)
+    try:
+        block = json.loads(out_j)
+    except ValueError:
+        block = {}
+    rec("--json для HappyWan: resolution 720p, потолок 740, статус 720p из таблицы, расхождение названо",
+        code_j == 0 and block.get("resolution") == "720p" and block.get("ceiling_credits") == 740
+        and block.get("price_status") == st720 and "price_conflict" in block, out_j)
     return results
 
 
@@ -951,6 +1300,38 @@ def ledger_checks():
                     "доля брака по вердиктам панели: 0%" in out and "на непринятое ≈ 12" in out, out)
                 rec("report: отложенные съёмки из clips/_takes видны (2 ролика), вердикты по ним в долю брака не входят",
                     "роликов прежних съёмок в clips/_takes: 2" in out, out)
+
+            # 11.12.2026, «Hotel»: запись прогона HappyWan 720P (740 кр.) получила «ВНИМАНИЕ … 10 кр./с» —
+            # сверка книги брала цену 480P; `report --project .` печатал «событий 0», хотя record писал.
+            hw = "happywan/video"
+            ph = root / "pH"
+            lib.write_json(ph / "project.json", {"project": "pH", "scenes": [{"id": "t01"}],
+                                                  "video": {"model": hw, "duration": 37, "resolution": "720p"}})
+            lib.write_json(lib.verdicts_path(ph), [{"clip": "t01.mp4", "verdict": "accept"}])
+            code, out = run("record", "--project", str(ph), "--stage", "shoot", "--before", "8584.85",
+                            "--after", "7844.85", "--items", "1", "--model", hw, "--seconds", "37")
+            ev = clip_ledger.load_events()[-1]
+            rec("record HappyWan 720p (папка проекта): 740 кр. сходятся с ценой 720p — без ВНИМАНИЕ, разрешение в книге",
+                code == 0 and "ВНИМАНИЕ" not in out and ev.get("resolution") == "720p" and ev.get("project") == "pH", out)
+            code, out = run("record", "--project", "pH-other", "--stage", "shoot", "--before", "1000", "--after", "260",
+                            "--items", "1", "--model", hw, "--seconds", "37", "--resolution", "480p")
+            rec("record HappyWan --resolution 480p, а списано 740 — ВНИМАНИЕ с ценой 480p",
+                code == 0 and "ВНИМАНИЕ" in out and "для 480p" in out, out)
+            code, out = run("record", "--project", "pH-other", "--stage", "shoot", "--before", "1000", "--after", "260",
+                            "--items", "1", "--model", hw, "--seconds", "37")
+            rec("record HappyWan без разрешения — сверять не с чем, предупреждения нет",
+                code == 0 and "ВНИМАНИЕ" not in out, out)
+            cwd = os.getcwd()
+            try:
+                os.chdir(ph)
+                code, out = run("report", "--project", ".")
+            finally:
+                os.chdir(cwd)
+            rec("report --project . из папки проекта: записи record --project <папка> видны, принятое посчитано",
+                code == 0 and "событий 1" in out and "pH" in out and "принято 1" in out, out)
+            code, out = run("report", "--project", str(ph))
+            rec("report --project <путь>: принятое считается в названной папке, а не в cwd",
+                code == 0 and "принято 1" in out and "20.00 кр./с" in out, out)
         finally:
             if env_old is None:
                 os.environ.pop("LOCALAPPDATA", None)
@@ -1062,6 +1443,30 @@ def cuts_checks(ffmpeg):
         code, out = run_cuts(root, "--video", "m.mp4", "--auto", "--thr", "0.3")
         res.append(("склейки: перезапись заполненного разбора не затирает его",
                     code == 2 and "уже заполнен" in out, out))
+
+    # 11.12.2026, «Hotel»: склейка на 13,7083 с, кадр «до» брался по «13,667» — уже после склейки,
+    # один план мерился с обеих сторон. Здесь склейка на 41/24 = 1,70833 с: 1/24 до неё округляется вверх.
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        two_shot_video(ffmpeg, root / "b.mp4", seconds=41 / 12, size="108x192", colors=("black", "white"))
+        code, out = run_cuts(root, "--video", "b.mp4", "--cuts", "1.7083")
+        data = lib.read_json(root / "clip-memory" / "reports" / "cuts-review.json") if code == 0 else {}
+        lu = (data.get("cuts") or [{}])[0].get("luma") or {}
+        res.append(("склейки: склейка ровно по границе кадра (1,7083 с) — «до» чёрный, «после» белый, а не один план",
+                    code == 0 and lu.get("before", 255) < 30 and lu.get("after", 0) > 220, f"{lu}: {out}"))
+    # --auto пропускает мягкие склейки: шот-лист знает, где они заказаны.
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        two_shot_video(ffmpeg, root / "m.mp4", seconds=12, size="108x192")
+        lib.write_json(root / "clip-memory" / "script" / "shotlist.json", {"shots": [
+            {"id": "S01", "track_s": [10.0, 13.0]}, {"id": "S02", "track_s": [13.0, 16.0]},
+            {"id": "S03", "track_s": [16.0, 22.0]}]})
+        code, out = run_cuts(root, "--video", "m.mp4", "--auto", "--window-start", "10")
+        res.append(("склейки: --auto нашёл 6 с, шот-лист заказал ещё 3 с — ВНИМАНИЕ со списком ненайденных",
+                    code == 0 and "ВНИМАНИЕ" in out and "3.00" in out and "6.00 с, а --auto" not in out, out))
+        code, out = run_cuts(root, "--video", "m.mp4", "--cuts", "3,6")
+        res.append(("склейки: склейки поданы списком — сверки с шот-листом нет, ВНИМАНИЕ не печатается",
+                    code == 0 and "ВНИМАНИЕ: по шот-листу" not in out, out))
     return res
 
 
@@ -1694,6 +2099,22 @@ def main():
         if not ok and detail:
             print("      вывод:", detail.strip()[:300].replace("\n", " | "))
 
+    print("\n── швы, состояния, направление, удар (R44) ──")
+    seam_results = seam_checks()
+    for desc, ok, detail in seam_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[:400].replace("\n", " | "))
+
+    print("\n── библия клипа (bible.py) ──")
+    bible_results = bible_checks()
+    for desc, ok, detail in bible_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[:400].replace("\n", " | "))
+
     print("\n── формат hook: gate_script и gate_density по окну трека ──")
     hook_results = hook_checks()
     for desc, ok, detail in hook_results:
@@ -1826,18 +2247,352 @@ def main():
         if not ok and detail:
             print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
 
+    print("\n── ремейк по референсу: разбор, гейт, заказ, монтаж ──")
+    remake_results = remake_checks(ffmpeg)
+    for desc, ok, detail in remake_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
+    print("\n── свет кодом поверх монтажа ──")
+    light_fx_results = light_fx_checks()
+    for desc, ok, detail in light_fx_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
+    print("\n── полка приёмов ──")
+    shelf_results = trick_shelf_checks()
+    for desc, ok, detail in shelf_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
+    print("\n── упаковка под YouTube ──")
+    youtube_results = youtube_checks(ffmpeg)
+    for desc, ok, detail in youtube_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
+    print("\n── карта возможностей ──")
+    codex_results = codex_checks()
+    for desc, ok, detail in codex_results:
+        if not ok:
+            bad += 1
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}" + ("" if ok else f"\n      вывод: {detail[-400:]}"))
+
+    capabilities_results = capabilities_checks()
+    for desc, ok, detail in capabilities_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
+    print("\n── сверка роликов со сценой: пустая сверка и перерисованный первый кадр ──")
+    conformance_results = conformance_checks(ffmpeg)
+    for desc, ok, detail in conformance_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
     total = (len(SCRIPT_CASES) + 1 + (len(FPS_CASES) if ffmpeg and Path(ffmpeg).exists() else 0)
              + len(ad_results) + len(hook_results) + len(preflight_results) + len(suno_results)
              + len(motion_results) + len(reality_results) + len(place_results) + len(cuts_results)
              + len(slideshow_results) + len(decisions_results) + len(subtitles_results)
              + len(platform_results) + len(motion_cost_results) + len(ledger_results)
-             + len(order_results))
+             + len(order_results) + len(remake_results) + len(light_fx_results)
+             + len(shelf_results) + len(youtube_results) + len(capabilities_results)
+             + len(codex_results)
+             + len(conformance_results) + len(seam_results) + len(bible_results))
     print()
     if errors:
         print(f"{errors} из {total} случаев неверны.")
         return 1
     print(f"Все {total} случаев верны.")
     return 0
+
+
+# ── Полка приёмов и упаковка под YouTube (0.8.48, 28.11.2026) ─────────────────────────────────
+# Полка проверяется на временном корне (--root): настоящая лежит вне плагина и здесь не читается. YouTube — на
+# синтетических роликах; в сеть ничего не ходит, загрузки в скрипте нет вовсе.
+
+def shelf_card(cid, value, **kw):
+    return {"id": cid, "title": f"Приём {cid}", "kind": "effect", "for": ["ad", "clip"], "how": ["code"], "tags": ["проба"],
+            "post": 7, "date": "01.01.2026", "what": "Зритель видит вспышку.", "steps": ["Сделать раз.", "Сделать два."],
+            "value": value, **kw}
+
+
+def trick_shelf_checks():
+    import trick_shelf as ts
+    res = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root, proj = Path(tmp) / "shelf", Path(tmp) / "clip-a"
+        shelf = lambda *a: run_py("trick_shelf.py", "--root", str(root), *a)
+        text = lambda cid: (root / "cards" / f"{cid}.md").read_text(encoding="utf-8")
+        picked = lambda out: [ln.split()[0] for ln in out.splitlines() if ln and not ln.startswith((" ", "предложено", "найдено", "OK"))]
+
+        code, out = shelf("add", "--id", "own-trick", "--title", "Свой приём", "--kind", "effect", "--for", "clip", "--how", "code")
+        res.append(("полка: add заводит карточку по шаблону со статусом «видели» и собирает указатель",
+                    code == 0 and "status: seen" in text("own-trick") and "own-trick" in (root / "INDEX.md").read_text(encoding="utf-8"), out))
+        code, out = shelf("index")
+        res.append(("полка: карточка с пустыми «Что видит зритель» и «Как сделать» — index называет её и выходит с кодом 2",
+                    code == 2 and "own-trick" in out and out.count("пустой раздел") == 2, out))
+        (root / "cards" / "own-trick.md").unlink()
+
+        src = Path(tmp) / "cards.json"
+        lib.write_json(src, [shelf_card("weak", 1), shelf_card("strong", 3), shelf_card("worn", 3),
+                             shelf_card("broken", 2, kind="trick"), shelf_card("empty", 2, steps=[])])
+        code, out = shelf("import", "--source", "chan", str(src))
+        res.append(("полка: import вносит годные карточки как «видели»; чужой kind и пустое «Как сделать» называет и не вносит",
+                    code == 0 and sorted(p.stem for p in (root / "cards").glob("*.md")) == ["strong", "weak", "worn"]
+                    and "broken" in out and "empty" in out and "внесено 3" in out and "post: chan #7" in text("weak"), out))
+        before = text("strong")
+        lib.write_json(src, [shelf_card("strong", 1, what="Другое.")])
+        code, out = shelf("import", "--source", "chan", str(src))
+        res.append(("полка: повторный import существующую карточку не трогает", code == 0 and text("strong") == before and "уже были" in out, out))
+
+        code, out = shelf("mark", "worn", "--status", "tried", "--note", "вышло на втором дубле", "--project", str(proj))
+        res.append(("полка: mark пишет итог пробы в карточку — проект, статус, заметка",
+                    code == 0 and "status: tried" in text("worn") and "в clip-a: пробовали. вышло на втором дубле" in text("worn"), out))
+        code, out = shelf("pick", "--for", "ad", "--n", "3", "--project", str(proj))
+        mark = proj / ".gates" / "trick-shelf-checked.json"
+        res.append(("полка: pick ставит «видели» перед «пробовали», сильные первыми, и пишет маркер проекта",
+                    code == 0 and picked(out) == ["strong", "weak", "worn"] and mark.exists()
+                    and lib.read_json(mark).get("pick") == ["strong", "weak", "worn"], out))
+        code, out = shelf("find", "--for", "clip", "--status", "tried")
+        res.append(("полка: find отбирает по назначению и статусу", code == 0 and picked(out) == ["worn"] and "найдено: 1" in out, out))
+
+        code, out = shelf("mark", "strong", "--status", "ours", "--note", "стоит в ролике")
+        untouched = "status: seen" in text("strong")
+        code2, out2 = shelf("mark", "strong", "--status", "ours", "--note", "стоит в ролике", "--approved-by", "Админ")
+        res.append(("полка: «наше» без --approved-by — отказ, карточка не меняется; с ним — статус и имя принявшего",
+                    code == 2 and untouched and code2 == 0 and "status: ours" in text("strong") and "принял Админ" in text("strong"), out + out2))
+
+        (root / "sources" / "chan").mkdir(parents=True)
+        (root / "sources" / "chan" / "posts.jsonl").write_text(
+            json.dumps({"id": 7, "date": "01.01.2026", "text": "Исходный пост дословно."}, ensure_ascii=False) + "\n", encoding="utf-8")
+        code, out = shelf("source", "weak")
+        res.append(("полка: source печатает исходный пост карточки из выгрузки", code == 0 and "Исходный пост дословно." in out, out))
+
+    body = "## Что видит зритель\n\nВспышка.\n\n## Как сделать\n\n## Чего избегать\n\nВсего.\n"
+    card = {"id": "x", "title": "t", "kind": "effect", "status": "seen", "for": ["clip"], "how": ["code"], "body": body, "path": Path("x.md")}
+    res.append(("полка: пустой раздел не засчитывается за счёт следующего заголовка",
+                ts.problems(card) == ["пустой раздел «Как сделать»"], str(ts.problems(card))))
+    where = str(lib.load_config().get("trick_library", ""))
+    res.append(("полка: путь trick_library в paths.json — без управляющих знаков (перенос строки в него уже попадал)",
+                not re.search(r"[\x00-\x1f]", where), repr(where)))
+    return res
+
+
+def youtube_checks(ffmpeg):
+    import youtube_pack as yp
+    res = []
+    tall = {"w": 1080, "h": 1920, "duration": 30.0, "fps": 24.0}
+    wide = {"w": 1920, "h": 1080, "duration": 200.0, "fps": 24.0}
+    res.append(("YouTube: Shorts — квадрат или вертикаль до трёх минут; шире квадрата и длиннее — отказ",
+                yp.check("shorts", tall) == ([], []) and yp.check("shorts", {**tall, "h": 1080}) == ([], [])
+                and len(yp.check("shorts", wide)[0]) == 2 and len(yp.check("shorts", {**tall, "duration": 180.5})[0]) == 1, ""))
+    stop, warn = yp.check("shorts", {**tall, "duration": 61.0})
+    res.append(("YouTube: Shorts длиннее минуты — не отказ, а предупреждение о блокировке при претензии правообладателя",
+                stop == [] and len(warn) == 1 and "правообладателя" in warn[0], str(warn)))
+    res.append(("YouTube: вертикаль как обычное видео — не отказ, способ по умолчанию blur; готовый 16:9 — чисто; 4:3 — предупреждение о полях",
+                yp.check("long", tall) == ([], []) and yp.FIT_DEFAULT == "blur" and yp.check("long", tall, "panels") == ([], [])
+                and yp.check("long", wide) == ([], []) and len(yp.check("long", {**wide, "w": 1440})[1]) == 1, str(yp.check("long", tall))))
+    over = [yp.text_problems("я" * 101, "", []), yp.text_problems("ок", "я" * 2501, []), yp.text_problems("ок", "", ["тег"] * 126),
+            yp.text_problems("a<b", "", []), yp.text_problems("  ", "", [])]
+    res.append(("YouTube: лимиты полей — название 100 знаков, описание 5000 байт (кириллица по два), теги 500 знаков, без < и >",
+                yp.text_problems("я" * 100, "я" * 2500, ["тег"] * 100) == [] and all(len(x) == 1 for x in over), str(over)))
+    res.append(("YouTube: совет по битрейту — по меньшей стороне кадра: 1080p 8 Мбит/с до 30 к/с и 12 при 60, 2160p 40",
+                (yp.rec_mbps(1920, 1080, 30), yp.rec_mbps(1080, 1920, 24), yp.rec_mbps(1920, 1080, 60), yp.rec_mbps(3840, 2160, 30))
+                == (8.0, 8.0, 12.0, 40.0), ""))
+    if not ffmpeg or not Path(ffmpeg).exists():
+        return res
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        clip, flat, out_dir = root / "clip.mp4", root / "flat.mp4", root / "yt"
+        suno_media(ffmpeg, clip, 2)
+        suno_media(ffmpeg, flat, 2, size="1280x720")
+        pack = lambda master, *a: run_py("youtube_pack.py", "--master", str(master), "--out-dir", str(out_dir), *a)
+        record = lambda stem: lib.read_json(out_dir / f"{stem}.json") if (out_dir / f"{stem}.json").exists() else {}
+
+        code, out = pack(clip, "--as", "shorts", "--title", "я" * 101)
+        res.append(("YouTube: название длиннее 100 знаков — стоп до кодирования", code == 2 and "предел 100" in out and not out_dir.exists(), out))
+        code, out = pack(clip, "--as", "shorts", "--title", "Проба")
+        rec, up = record("clip-youtube-shorts"), out_dir / "clip-youtube-shorts.mp4"
+        raw = up.read_bytes() if up.exists() else b""
+        res.append(("YouTube: Shorts из готового вертикального ролика — дорожки скопированы, moov в начале файла, обложка и запись на месте",
+                    code == 0 and rec.get("video_copied") is True and rec.get("audio_copied") is True and rec.get("status") == "ready"
+                    and 0 < raw.find(b"moov") < raw.find(b"mdat") and (out_dir / "clip-youtube-shorts-oblozhka.jpg").exists(), out))
+        page = out_dir / "clip-youtube-shorts.md"
+        page = page.read_text(encoding="utf-8") if page.exists() else ""
+        res.append(("YouTube: лист загрузки несёт название, пометку об ИИ и не требует хэштега #Shorts",
+                    "Проба" in page and "AI use" in page and "Хэштег #Shorts не нужен" in page, page[:300]))
+        res.append(("YouTube: звук не 48 кГц остаётся как есть, с предупреждением, а не пережимается",
+                    any("Гц" in w for w in rec.get("warnings", [])), str(rec.get("warnings"))))
+        code, out = pack(clip, "--as", "long")
+        rec = record("clip-youtube-long-blur")
+        res.append(("YouTube: вертикальный ролик как обычное видео без --fit — размытые поля (Админ, 28.11.2026), кадр 1920x1080, "
+                    "в выводе «по умолчанию»; копии «как есть» нет",
+                    code == 0 and rec.get("fit") == "blur" and rec.get("frame") == "1920x1080" and "по умолчанию" in out
+                    and not (out_dir / "clip-youtube-long.mp4").exists(), out))
+        for stale in out_dir.glob("clip-youtube-long-blur*"):
+            stale.unlink()
+        code, out = pack(clip, "--as", "shorts", "--fit", "blur")
+        res.append(("YouTube: --fit вместе с --as shorts — стоп", code == 2 and "только для --as long" in out, out))
+        for fit in ("blur", "panels"):
+            code, out = pack(clip, "--as", "long", "--fit", fit)
+            rec = record(f"clip-youtube-long-{fit}")
+            res.append((f"YouTube: вертикаль в 16:9 способом {fit} — кадр 1920x1080, длина ролика, видео пережато, звук скопирован",
+                        code == 0 and rec.get("frame") == "1920x1080" and abs(rec.get("duration", 0) - 2.0) <= 0.15
+                        and rec.get("video_copied") is False and rec.get("audio_copied") is True and rec.get("fit") == fit
+                        and "по умолчанию" not in out, out))
+        code, out = pack(flat, "--as", "shorts")
+        res.append(("YouTube: горизонтальный ролик как Shorts — стоп", code == 2 and "шире квадрата" in out, out))
+        code, out = pack(flat, "--as", "long", "--fit", "blur")
+        rec = record("flat-youtube-long")
+        res.append(("YouTube: готовый горизонтальный ролик упаковывается как есть, --fit к нему не применяется",
+                    code == 0 and rec.get("video_copied") is True and rec.get("fit") is None and rec.get("frame") == "1280x720"
+                    and "уже горизонтальный" in out, out))
+    return res
+
+
+# ── Карта возможностей (28.11.2026) ───────────────────────────────────────────────────────────
+# Админ: «чтобы эти возможности использовались … а не лежали мёртвым грузом … если оно действительно нужно».
+# Проверяем три вещи: карта не гниёт (новый скрипт мимо неё — ошибка), сводка показывает возможности шага,
+# решение с причиной ложится в журнал и уходит из списка.
+
+# ── Сборка для Codex (20.12.2026) ─────────────────────────────────────────────────────────────
+# Админ решил подключить Codex к той же рабочей среде. Плагин один, манифестов два; здесь — что они не
+# разъехались, роли собираются, а владелец клипа виден и снимается.
+def codex_checks():
+    import codex_agents
+    res = []
+    code, out = run_py("codex_check.py")
+    res.append(("codex_check: манифесты одной версии, хук держит вызовы в виде Codex, подсказка называет папку плагина",
+                code == 0 and "НЕТ " not in out, out))
+    with tempfile.TemporaryDirectory() as t:
+        agents = Path(t) / ".codex" / "agents"
+        code, out = run_py("codex_agents.py", "--out", str(agents))
+        import tomllib
+        made = sorted(agents.glob("*.toml"))
+        roles = {tomllib.loads(p.read_text(encoding="utf-8"))["name"] for p in made}
+        res.append(("codex_agents: роль на каждый agents/*.md, TOML читается, имена те же",
+                    code == 0 and len(made) == len(list((lib.plugin_root() / "agents").glob("*.md"))) and "clip-director" in roles, out))
+        (agents / "foreign.toml").write_text('name = "x"\n', encoding="utf-8")
+        (agents / "clip-editor.toml").write_text((agents / "clip-editor.toml").read_text(encoding="utf-8") + "# правка\n",
+                                                  encoding="utf-8")
+        code, out = run_py("codex_agents.py", "--out", str(agents), "--check")
+        res.append(("codex_agents --check: правка руками названа, чужой файл не наш", code == 2 and "clip-editor.toml" in out
+                    and "foreign" not in out, out))
+        clip = Path(t) / "klip"
+        (clip / "clip-memory").mkdir(parents=True)
+        code, out = run_py("clip_owner.py", "take", "--project", str(clip), "--agent", "codex", "--why", "")
+        res.append(("clip_owner take без причины — отказ", code == 2 and "с причиной" in out, out))
+        code, out = run_py("clip_owner.py", "take", "--project", str(clip), "--agent", "codex", "--why", "слово Админа")
+        code2, out2 = run_py("clip_owner.py", "show", "--project", str(clip))
+        code3, _ = run_py("clip_owner.py", "release", "--project", str(clip))
+        _, out4 = run_py("clip_owner.py", "show", "--project", str(clip))
+        res.append(("clip_owner: взят с причиной — виден владелец; release — клип свободен",
+                    (code, code2, code3) == (0, 0, 0) and "ведёт Codex" in out2 and "слово Админа" in out2 and "свободен" in out4,
+                    out + out2 + out4))
+    return res
+
+
+def capabilities_checks():
+    import capabilities as cap
+    res = []
+    data = cap.load_map()
+    bad = cap.problems(data)
+    res.append(("карта возможностей цела: у каждой строки шаги, «брать» и «не брать», скрипт и документ на месте; "
+                "каждый скрипт плагина либо в карте, либо привязан к цепочке", bad == [], str(bad)))
+    with tempfile.TemporaryDirectory() as t:
+        fake = Path(t)
+        for n in ("clip_lib.py", "gate_x.py", "trick_shelf.py", "novinka.py"):
+            (fake / n).write_text("", encoding="utf-8")
+        mini = {"stages": {"script": "сценарий"}, "wired": {"clip_lib.py": "", "gate_*.py": ""},
+                "items": [{"id": "a", "title": "A", "stages": ["script"], "when": "да", "skip": "нет", "run": ["x"],
+                           "script": "trick_shelf.py"}]}
+        bad = cap.problems(mini, fake)
+        res.append(("карта возможностей: новый скрипт мимо карты — ошибка с его именем; скрипты из items и wired не трогаются",
+                    len(bad) == 1 and "novinka.py" in bad[0], str(bad)))
+        broken = {**mini, "items": [{**mini["items"][0], "skip": " ", "stages": ["нет такого"], "script": "net.py", "run": "строка"}]}
+        bad = cap.problems(broken, fake)
+        res.append(("карта возможностей: пустое «не брать», чужой шаг, несуществующий скрипт и run не списком — четыре ошибки строки",
+                    sum(b.startswith("a:") for b in bad) == 4, str(bad)))
+    ids = lambda kind: [i["id"] for i in cap.items_for(data, "research", kind)]
+    res.append(("карта возможностей: строка «только клип» рекламному проекту не показывается",
+                "clip-order" in ids("clip") and "clip-order" not in ids("ad"), str(ids("ad"))))
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        pdir = new_ad(root, PASSPORT_OK)
+        # Полка идей (R43) и её скрипт лежат вне плагина: команда в карте собирается из пути в paths.json.
+        shelf = lib.load_config().get("idea_library")
+        want = (Path(shelf).as_posix() if shelf else "<paths.json → idea_library>") + "/tools/idea_shelf.py"
+        res.append(("карта возможностей: в команду полки идей подставляется путь из paths.json (idea_library); "
+                    "рекламному проекту её строка не показывается",
+                    cap.fill("{idea_library}/tools/idea_shelf.py", pdir) == want
+                    and "idea-shelf" in ids("clip") and "idea-shelf" not in ids("ad"), cap.fill("{idea_library}", pdir)))
+        code, out = run_py("clip_status.py", "--project", str(pdir))
+        res.append(("статус: под «→ дальше» стоят возможности шага — «брать», «не брать», команда и строка «решение записать»; "
+                    "возможностей других шагов нет",
+                    code == 0 and "· ref-library — Библиотека" in out and "не брать:" in out and "ref_library.py" in out
+                    and "решение записать" in out and "· youtube-pack —" not in out, out[-700:]))
+        code, out = run_py("capabilities.py", "decide", "--project", str(pdir), "remake", "skip")
+        res.append(("решение без причины — отказ, в журнал ничего не пишется",
+                    code == 2 and "--why" in out and not lib.read_decisions(pdir, "capability"), out))
+        code, out = run_py("capabilities.py", "decide", "--project", str(pdir), "net-takoy", "take", "--why", "проверка отказа")
+        res.append(("решение по возможности, которой нет в карте, — отказ", code == 2 and "в карте нет" in out, out))
+        code, out = run_py("capabilities.py", "decide", "--project", str(pdir), "remake", "skip", "--why", "образца нет")
+        rows = lib.read_decisions(pdir, "capability", "remake")
+        code2, out2 = run_py("clip_status.py", "--project", str(pdir))
+        res.append(("решение с причиной — запись в журнале решений проекта; в сводке возможность уходит из списка в «решено»",
+                    code == 0 and len(rows) == 1 and rows[0]["choice"] == "skip" and "· remake — Ремейк" not in out2
+                    and "· remake — не нужно: образца нет" in out2 and "· ref-library — Библиотека" in out2, out2[-700:]))
+        code, out = run_py("capabilities.py", "decide", "--project", str(root), "remake", "skip", "--why", "чужая папка")
+        res.append(("решение в папке без проекта — стоп: журнал в чужую папку не ложится",
+                    code != 0 and not (root / "clip-memory").exists(), out))
+        (pdir / "output").mkdir(exist_ok=True)
+        (pdir / "output" / "final.mp4").write_bytes(b"0")
+        code, out = run_py("clip_status.py", "--project", str(pdir))
+        res.append(("статус: в output/ лежит готовый монтаж — к возможностям раннего шага добавляются возможности сборки",
+                    code == 0 and "готовый монтаж (1 шт., последний final.mp4)" in out and "· youtube-pack —" in out, out[-700:]))
+        as_ad = cap.shelf_for(pdir)
+        passport = pdir / "clip-memory" / "product" / "product.json"
+        passport.write_text(json.dumps({**json.loads(passport.read_text(encoding="utf-8")), "format": "card"}, ensure_ascii=False),
+                            encoding="utf-8")
+        with tempfile.TemporaryDirectory() as t2, tempfile.TemporaryDirectory() as t3:
+            put_platform(t2, "suno-hook")
+            put_platform(t3, None)
+            got = (as_ad, cap.shelf_for(pdir), cap.shelf_for(t2), cap.shelf_for(t3))
+        res.append(("раздел полки приёмов берётся из проекта: паспорт ad → ad, паспорт card → card, платформа suno-hook → hook, "
+                    "иначе clip", got == ("ad", "card", "hook", "clip"), str(got)))
+        code, out = run_py("capabilities.py", "hint", "--cwd", str(pdir))
+        code2, out2 = run_py("capabilities.py", "hint", "--cwd", str(root))
+        with tempfile.TemporaryDirectory() as empty:
+            code3, out3 = run_py("capabilities.py", "hint", "--cwd", empty)
+        res.append(("подсказка в начале чата: в проекте — «это проект ролика», в папке с проектами — их число, в чужой папке молчит",
+                    (code, code2, code3) == (0, 0, 0) and "это проект ролика" in out and "clip_status.py" in out
+                    and "проекты роликов (1)" in out2 and out3.strip() == "", out + out2 + out3))
+        r = subprocess.run([PY, str(HERE / "capabilities.py"), "hint"], input=json.dumps({"cwd": str(pdir)}),
+                           capture_output=True, encoding="utf-8", errors="replace")
+        try:
+            hint = json.loads(r.stdout)["hookSpecificOutput"]
+        except (ValueError, KeyError):
+            hint = {}
+        res.append(("подсказка в начале чата читает папку из JSON хука и отвечает JSON, который понимают Claude и Codex",
+                    r.returncode == 0 and hint.get("hookEventName") == "SessionStart" and "это проект ролика" in hint.get("additionalContext", "")
+                    and lib.plugin_root().as_posix() in hint["additionalContext"], (r.stdout or "") + (r.stderr or "")))
+    hooks = lib.read_json(lib.plugin_root() / "hooks" / "hooks.json")["hooks"]
+    start = json.dumps(hooks.get("SessionStart", []))
+    res.append(("хуки плагина: SessionStart зовёт capabilities.py hint, сторож генерации в PreToolUse на месте",
+                "capabilities.py" in start and " hint" in start and "hook_guard.py" in json.dumps(hooks.get("PreToolUse", [])), start))
+    return res
 
 
 # ── Быстрая полоса: заказ по готовым входам (31.10.2026) ──────────────────────────────────────
@@ -2249,6 +3004,475 @@ def order_checks(ffmpeg):
                 else:
                     os.environ[k] = v
     return results
+
+
+# ── Ремейк по референсу (22.11.2026, метод OpenMotion) ───────────────────────────────────────
+# Без сети и без трат: референс синтетический (три заливки), дубли — синтетические ролики 24 к/с.
+
+def remake_checks(ffmpeg):
+    res = []
+    if not ffmpeg or not Path(ffmpeg).exists():
+        return res
+
+    def run(*argv):
+        r = subprocess.run([PY, str(HERE / "remake.py"), *argv], capture_output=True, encoding="utf-8", errors="replace")
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+    def ff(*argv):
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *argv], check=True)
+
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        ff("-f", "lavfi", "-i", "testsrc2=s=360x640:d=1.5:r=30", "-f", "lavfi", "-i", "color=c=red:s=360x640:d=2:r=30",
+           "-f", "lavfi", "-i", "color=c=blue:s=360x640:d=2:r=30", "-f", "lavfi", "-i", "sine=f=440:d=5.5",
+           "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]", "-map", "[v]", "-map", "3:a",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(root / "ref.mp4"))
+        code, out = run("read", "--video", str(root / "ref.mp4"), "--slug", "rm-test", "--root", str(root), "--no-speech")
+        pdir = root / "rm-test"
+        rj = pdir / "remake" / "reference.json"
+        ref = lib.read_json(rj) if rj.exists() else {}
+        res.append(("ремейк: read находит обе склейки (1,5 и 3,5 с) и пишет листы кадров",
+                    code == 0 and ref.get("cuts_draft") == [1.5, 3.5]
+                    and (pdir / "remake" / "sheets" / "cut02.jpg").exists(), out))
+        code, out = run("read", "--video", str(root / "ref.mp4"), "--slug", "Ремейк", "--root", str(root))
+        res.append(("ремейк: slug не латиницей — стоп (R25)", code == 2 and "slug" in out, out))
+        code, out = run("check", "--project", str(pdir))
+        res.append(("ремейк: пустой разбор не проходит гейт", code == 2 and "rights" in out and "R01: role" in out, out))
+
+        mp = pdir / "remake" / "motion.json"
+        m = lib.read_json(mp)
+        m.update(rights="reference", rights_note="чужой ролик: берём только ритм, лица и звук не берём",
+                 idea="три удара цвета подряд на сильную долю", hook="тестовая таблица сразу, без вступления",
+                 sound={"decision": "silent", "note": "тест"}, keep=["тайминг склеек 1,5 и 3,5 секунды"],
+                 replace=["заливки заменяем на кадры кафе"])
+        for i, sh in enumerate(m["shots"]):
+            sh.update(role=("hook", "build", "payoff")[i], framing="общий план по центру", camera="статика, без движения",
+                      action="заливка цветом целиком", ours="наш кадр с героиней вместо заливки",
+                      take="S01" if i < 2 else "S02")
+        m["takes"] = [{"id": "S01", "scene": "героиня за стойкой кафе", "motion": "медленно поворачивает голову", "duration": 6},
+                      {"id": "S02", "scene": "чашка на стойке крупно", "motion": "пар поднимается над чашкой", "duration": 6}]
+        lib.write_json(mp, m)
+
+        def variant(patch):
+            mm = json.loads(json.dumps(m))
+            patch(mm)
+            lib.write_json(mp, mm)
+            c, o = run("check", "--project", str(pdir))
+            lib.write_json(mp, m)
+            return c, o
+
+        c, o = variant(lambda mm: mm["sound"].update(decision="reference"))
+        res.append(("ремейк: звук оригинала у чужого ролика — стоп", c == 2 and "звук оригинала не наш" in o, o))
+        c, o = variant(lambda mm: mm["shots"][1].update(start=1.8))
+        res.append(("ремейк: дыра между планами — стоп", c == 2 and "дыра" in o, o))
+        c, o = variant(lambda mm: mm["shots"][0].update(role="build"))
+        res.append(("ремейк: первый план не крючок — стоп", c == 2 and "крючок" in o, o))
+        c, o = variant(lambda mm: mm["takes"][0].update(duration=3))
+        res.append(("ремейк: два плана не влезают в дубль 3 с — стоп", c == 2 and "а дубль 3" in o, o))
+
+        code, out = run("order", "--project", str(pdir))
+        res.append(("ремейк: order без check — стоп", code == 2 and "сначала remake.py check" in out, out))
+        code, out = run("check", "--project", str(pdir))
+        ok_check = code == 0 and (pdir / "remake" / "MOTION.md").exists()
+        res.append(("ремейк: заполненный разбор проходит и пишет MOTION.md", ok_check, out))
+        code, out = run("order", "--project", str(pdir))
+        order = lib.read_json(pdir / "remake" / "order.json") if code == 0 else {}
+        res.append(("ремейк: заказ для быстрой полосы — два дубля, формат 9:16 как у референса",
+                    code == 0 and [s["id"] for s in order.get("scenes", [])] == ["S01", "S02"]
+                    and order["video"]["aspect_ratio"] == "9:16", out))
+
+        (pdir / "clips").mkdir(exist_ok=True)
+        ff("-f", "lavfi", "-i", "testsrc=s=360x640:d=6:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(pdir / "clips" / "S01.mp4"))
+        ff("-f", "lavfi", "-i", "color=c=green:s=360x640:d=6:r=24", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(pdir / "clips" / "S02.mp4"))
+        code, out = run("assemble", "--project", str(pdir))
+        got = lib.probe_clip(ffmpeg, pdir / "final" / "remake.mp4") or {}
+        cmp_ = lib.probe_clip(ffmpeg, pdir / "final" / "compare.mp4") or {}
+        res.append(("ремейк: монтаж по таймингу оригинала — длина 5,5 с (дубли 24 к/с не теряют кадры), сравнение вдвое шире",
+                    code == 0 and abs((got.get("duration") or 0) - 5.5) < 0.05 and cmp_.get("width") == 2 * got.get("width", -1)
+                    and "черновой" in out, out))
+        m["sound"]["decision"] = "own"
+        lib.write_json(mp, m)
+        code, out = run("assemble", "--project", str(pdir))
+        res.append(("ремейк: звук own без --audio — стоп", code == 2 and "--audio" in out, out))
+    return res
+
+
+# ── свет кодом поверх монтажа (R41, 27.11.2026) ───────────────────────────────────────────────
+# Повод: шаг light_fx.py. Браузер и ffmpeg здесь не нужны: проверяется счёт (удары, склейки, диск) и то, что
+# правило «слой только прибавляет свет» записано в странице-движке, а не оставлено сцене проекта.
+def light_fx_checks():
+    import numpy as np
+    import light_fx as fx
+    res = []
+    t = np.arange(0, 6, 0.01)
+    low = np.full(len(t), 0.1)
+    for k in (1.0, 1.5, 2.0, 2.2, 4.0):
+        low[(t >= k) & (t < k + 0.12)] = 0.9
+    kicks = fx.kicks_of(low, t)
+    res.append(("свет: удары бочки находятся по росту низа; удар через 0,2 с после соседнего не считается",
+                len(kicks) == 4 and all(min(abs(k - w) for k in kicks) < 0.02 for w in (1.0, 1.5, 4.0)), kicks))
+    diffs = np.full(421, 2.0)
+    diffs[135], diffs[244], diffs[352] = 43.0, 18.6, 47.7
+    cuts = fx.snap_cuts(diffs, [4.537, 8.144, 11.75], 30.0)
+    res.append(("свет: секунда склейки привязывается к кадру со скачком картинки (8,144 с — кадр 245, а не 244)",
+                cuts == [0, 136, 245, 353], cuts))
+    res.append(("свет: монтаж без склеек — один план", fx.snap_cuts(diffs, [], 30.0) == [0], ""))
+    yy, xx = np.mgrid[0:400, 0:400]
+    img = np.zeros((400, 400, 3), np.float32)
+    img[:] = (16, 43, 90)
+    img[np.hypot(xx - 205.3, yy - 150.6) < 80] = (240, 222, 205)
+    img[np.hypot(xx - 230, yy - 250) < 60] = (40, 28, 22)
+    f = fx.fit_disc(*fx.disc_edge(img, 200, 155, 78), 200, 155, 78)
+    res.append(("свет: диск, снизу закрытый головой, находится с точностью до пикселя",
+                bool(f) and abs(f[0] - 205.3) < 1 and abs(f[1] - 150.6) < 1 and abs(f[2] - 80) < 1.5, f))
+    k = np.arange(60, dtype=float)
+    par = 0.01 * k * k - 0.3 * k + 5
+    res.append(("свет: сглаживание пути не искажает плавное движение", float(np.abs(fx.smooth(par) - par).max()) < 1e-6, ""))
+    page = (HERE / "light_fx.html").read_text(encoding="utf-8")
+    res.append(("свет: страница-движок сама кладёт свет «экраном» и принимает сцену и данные по меткам",
+                "1.0 - (1.0-base)*(1.0-fx)" in page and "/*SCENE*/" in page and "/*CTX*/null" in page, ""))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "m.mp4").write_bytes(b"x")
+        (root / "s.js").write_text("const SCENE = {};", encoding="utf-8")
+        lib.write_json(root / "p.json", {"master": "m.mp4", "scene": "s.js", "out": "m.mp4"})
+        code, out = run_py("light_fx.py", "--plan", str(root / "p.json"), "render")
+        res.append(("свет: запись поверх монтажа — стоп", code == 2 and "не перезаписывается" in out, out))
+        lib.write_json(root / "p.json", {"master": "none.mp4", "scene": "s.js", "out": "o.mp4"})
+        code, out = run_py("light_fx.py", "--plan", str(root / "p.json"), "render")
+        res.append(("свет: план без файла монтажа — стоп", code == 2 and "нет файла" in out, out))
+    # Готовую сцену копируют в проект вместе с примером плана (0.8.46, вторая сцена — гроза): пример обязан читаться,
+    # называть именно свою сцену и не писать поверх монтажа, а сцена — отдавать движку все три свои части.
+    fx_dir, bad = HERE.parent / "shared" / "fx", []
+    scenes = sorted(fx_dir.glob("*.scene.js"))
+    for scene in scenes:
+        example = fx_dir / scene.name.replace(".scene.js", ".plan.example.json")
+        try:
+            plan = json.loads(example.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            bad.append(f"{example.name}: {e}")
+            continue
+        if plan.get("scene") != scene.name or not plan.get("master") or not plan.get("out") or plan["out"] == plan["master"]:
+            bad.append(f"{example.name}: поля master, scene, out")
+        text = scene.read_text(encoding="utf-8")
+        if not all(part in text for part in ("const SCENE", "source:", "light:", "uniforms(")):
+            bad.append(f"{scene.name}: нет source, light или uniforms")
+    res.append(("свет: у каждой готовой сцены есть читаемый пример плана, который называет её",
+                bool(scenes) and not bad, bad or "в shared/fx нет сцен"))
+    # Сторож (0.8.47). Повод: 27.11.2026 съёмка встала насовсем, и остановить её пришлось руками. Браузер здесь не нужен:
+    # проверяется сам сторож и то, что остановка убирает обрывок ролика вместе с паспортом прошлой удачной съёмки.
+    import threading
+    import time
+    fired, quiet, hit = [], [], threading.Event()
+    dog = fx.Watchdog(0.2, lambda what, idle: (fired.append((what, idle)), hit.set()))
+    dog.beat("кадр 7 из 10: страница")
+    hit.wait(3)
+    dog.stop()
+    res.append(("свет: сторож срабатывает, когда шаг стоит дольше предела, и называет этот шаг",
+                len(fired) == 1 and fired[0][0] == "кадр 7 из 10: страница" and fired[0][1] > 0.2, fired))
+    dog = fx.Watchdog(0.8, lambda what, idle: quiet.append(what))
+    for k in range(10):
+        dog.beat(f"кадр {k}")
+        time.sleep(0.05)
+    dog.stop()
+    time.sleep(1.0)
+    res.append(("свет: сторож молчит, пока шаги сменяются, и после остановки", not quiet, quiet))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "o.mp4").write_bytes(b"x" * 48)
+        (root / "o.light-fx.json").write_text('{"ok": true}', encoding="utf-8")
+        code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import light_fx as fx; "
+                "fx.abort_stalled('кадр 3 из 9: кодер', 130.0, {'out': Path(sys.argv[2]) / 'o.mp4'})")
+        r = subprocess.run([PY, "-c", code, str(HERE), str(root)], capture_output=True, encoding="utf-8", errors="replace")
+        res.append(("свет: вставшая съёмка — стоп с кодом 2, шаг назван, обрывок ролика и старый паспорт убраны",
+                    r.returncode == 2 and "кадр 3 из 9: кодер" in (r.stderr or "") and not (root / "o.mp4").exists()
+                    and not (root / "o.light-fx.json").exists(), (r.stdout or "") + (r.stderr or "")))
+    # Общая папка кадров (28.11.2026). Повод: две сессии на одном монтаже — съёмка одной стёрла кадры, по которым шли
+    # stills другой. Съёмка кадры больше не стирает; здесь проверяется уборка по простою и то, что раскладка становится
+    # общей одним переименованием, а опоздавшая сессия чужую готовую папку не трогает.
+    import os
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, hours in (("old", 30), ("fresh", 1), ("mine", 30)):
+            (root / name).mkdir()
+            (root / name / "used").write_text("x", encoding="utf-8")
+            past = time.time() - hours * 3600
+            os.utime(root / name / "used", (past, past))
+        gone = fx.purge_frames(root, keep="mine")
+        res.append(("свет: кадры монтажа убираются после суток простоя; свежие и те, что нужны сейчас, остаются",
+                    gone == ["old"] and not (root / "old").exists() and (root / "fresh").exists() and (root / "mine").exists(), gone))
+        first, late, cache = root / "abc.part-1", root / "abc.part-2", root / "abc"
+        for part, n in ((first, 3), (late, 9)):
+            part.mkdir()
+            lib.write_json(part / "frames.json", {"frames": n})
+        fx.settle_frames(first, cache)
+        fx.settle_frames(late, cache)
+        res.append(("свет: раскладка кадров становится общей переименованием; опоздавшая сессия берёт готовую папку",
+                    not first.exists() and not late.exists() and lib.read_json(cache / "frames.json")["frames"] == 3, ""))
+    # Готовые маски (поле плана masks, 28.11.2026). Повод: ключ по цвету теряет небо, тёплое от взрыва; маску «что перед
+    # небом» теперь можно принести готовой. Здесь — то, что обязано остановить съёмку ДО неё: масок не столько, сколько
+    # кадров, маска не в размер кадра, маски другого монтажа, сцена ждёт маску, которой в плане нет.
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        mdir = root / "masks"
+        mdir.mkdir()
+        for i in range(3):
+            Image.new("L", (8, 12), 255).save(mdir / f"{i:05d}.png")
+        good = fx.masks_problem(mdir, range(3), 8, 12, 3)
+        res.append(("свет: маски в размер кадра и по числу кадров принимаются", good is None, good))
+        few = fx.masks_problem(mdir, range(4), 8, 12, 4)
+        res.append(("свет: масок меньше, чем кадров, — стоп, названы оба числа",
+                    bool(few) and "масок 3" in few and "кадров в монтаже 4" in few, few))
+        Image.new("L", (8, 10), 255).save(mdir / "00001.png")
+        size = fx.masks_problem(mdir, range(3), 8, 12, 3)
+        res.append(("свет: маска не в размер кадра — стоп, назван кадр и оба размера",
+                    bool(size) and "кадра 1" in size and "8x10" in size and "8x12" in size, size))
+        one = fx.masks_problem(mdir, [2], 8, 12)
+        res.append(("свет: для отдельных кадров (stills) сверяются только их маски", one is None, one))
+        lib.write_json(mdir / "masks.json", {"master_sha1": "aaa"})
+        alien = fx.masks_problem(mdir, [2], 8, 12, None, "bbb")
+        res.append(("свет: маски, снятые с другого монтажа, — стоп", bool(alien) and "другого монтажа" in alien, alien))
+        (root / "m.mp4").write_bytes(b"x")
+        (root / "s.js").write_text("const SCENE = {};", encoding="utf-8")
+        lib.write_json(root / "p.json", {"master": "m.mp4", "scene": "s.js", "out": "o.mp4", "masks": "nowhere"})
+        code, out = run_py("light_fx.py", "--plan", str(root / "p.json"), "render")
+        res.append(("свет: в плане masks, а папки масок нет — стоп", code == 2 and "нет папки масок" in out, out))
+        (root / "s.js").write_text("const SCENE = { source: `vec4 source(vec3 c, vec2 p){ return vec4(c, maskAt(p)); }` };",
+                                   encoding="utf-8")
+        lib.write_json(root / "p.json", {"master": "m.mp4", "scene": "s.js", "out": "o.mp4"})
+        code, out = run_py("light_fx.py", "--plan", str(root / "p.json"), "render")
+        res.append(("свет: сцена читает маску, а в плане нет поля masks — стоп", code == 2 and "maskAt" in out, out))
+    res.append(("свет: маска, упомянутая в комментарии сцены, чтением не считается",
+                not fx.scene_reads_mask("// maskAt(p) здесь не нужен\nfloat k = 1.0;") and fx.scene_reads_mask("float k = maskBlur (p, 1.0);"), ""))
+    res.append(("свет: страница-движок даёт сцене готовую маску кадра (uMask, maskAt, maskBlur)",
+                all(s in page for s in ("uniform sampler2D uMask", "float maskAt(vec2 p)", "float maskBlur(vec2 p, float lod)",
+                                        "(i, src, amount, maskSrc)")), ""))
+    # Готовая сцена, которая читает маску (storm-mask.scene.js, 28.11.2026). Пример плана копируют в проект как есть,
+    # а без поля masks движок такую сцену не снимает: пример обязан это поле называть.
+    def example_masks(scene):
+        try:
+            return json.loads((fx_dir / scene.name.replace(".scene.js", ".plan.example.json")).read_text(encoding="utf-8")).get("masks")
+        except (OSError, ValueError):
+            return None
+    masked = [s for s in scenes if fx.scene_reads_mask(s.read_text(encoding="utf-8"))]
+    silent = [s.name for s in masked if not example_masks(s)]
+    res.append(("свет: готовая сцена, которая читает маску, называет в примере плана папку масок",
+                bool(masked) and not silent, silent or "в shared/fx нет сцены, читающей маску"))
+    # Маски неба из карты глубины (light_fx_mask.py, 28.11.2026). Модель и onnxruntime здесь не нужны: проверяется счёт
+    # (размер входа, порог) и главное правило — без файла модели скрипт ничего не скачивает, а называет файл, источник,
+    # размер и лицензию и останавливается.
+    import light_fx_mask as mk
+    res.append(("маска: вход модели кратен 14, короткая сторона — заданная и не больше самого кадра",
+                mk.model_input(1080, 1920, 1036) == (1036, 1848) and mk.model_input(1080, 1920, 518) == (518, 924)
+                and mk.model_input(1920, 1080, 1036) == (1848, 1036) and mk.model_input(720, 1280, 1036) == (714, 1274), ""))
+    depth = np.zeros((8, 6), np.float32)
+    depth[4:] = 3.0
+    sky = mk.sky_mask(depth, 60, 80)
+    res.append(("маска: глубина ноль — небо (белое), всё остальное — перед небом (чёрное), маска в размер кадра",
+                sky.shape == (80, 60) and sky.dtype == np.uint8 and int(sky[10, 30]) == 255 and int(sky[70, 30]) == 0, sky.shape))
+    keep = os.environ.get("CLIPMAKER_DEPTH_MODEL")
+    os.environ["CLIPMAKER_DEPTH_MODEL"] = "env.onnx"
+    order = (mk.model_path("cli.onnx"), mk.model_path(None))
+    if keep is None:
+        del os.environ["CLIPMAKER_DEPTH_MODEL"]
+    else:
+        os.environ["CLIPMAKER_DEPTH_MODEL"] = keep
+    res.append(("маска: файл модели — сначала ключ --model, потом переменная CLIPMAKER_DEPTH_MODEL",
+                order == (Path("cli.onnx"), Path("env.onnx")), order))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "m.mp4").write_bytes(b"x")
+        lib.write_json(root / "p.json", {"master": "m.mp4", "scene": "s.js", "out": "o.mp4", "masks": "masks"})
+        code, out = run_py("light_fx_mask.py", "--plan", str(root / "p.json"), "--model", str(root / "none.onnx"))
+        res.append(("маска: файла модели нет — стоп; названы файл, источник, размер и лицензия, ничего не скачано",
+                    code == 2 and all(s in out for s in ("onnx/model.onnx", "huggingface.co/onnx-community/depth-anything-v2-small",
+                                                         "94,5 МБ", "Apache-2.0", "не скачивается"))
+                    and not (root / "none.onnx").exists() and not (root / "masks").exists(), out))
+        lib.write_json(root / "p.json", {"master": "m.mp4", "scene": "s.js", "out": "o.mp4"})
+        code, out = run_py("light_fx_mask.py", "--plan", str(root / "p.json"), "--model", str(root / "none.onnx"))
+        res.append(("маска: в плане нет поля masks — стоп", code == 2 and "нет поля masks" in out, out))
+    return res
+
+
+# ── Сверка роликов со сценой (R31): пустая сверка и перерисованный первый кадр (29.11.2026) ──
+# Картинки собираются из матриц 16x16, поэтому расстояние отпечатков задаётся числом бит, а не «примерно».
+
+def conformance_checks(ffmpeg):
+    res = []
+    if not ffmpeg or not Path(ffmpeg).exists():
+        return res
+    import random
+    import gate_conformance as g
+
+    def pattern(seed):
+        cells = [1] * 128 + [0] * 128
+        random.Random(seed).shuffle(cells)
+        return cells
+
+    def flip(src, k, seed):
+        # Отличается ровно k битами (k чётное): светлых и тёмных поровну, порог по среднему не плывёт.
+        r = random.Random(seed)
+        out = list(src)
+        for value in (1, 0):
+            for i in r.sample([i for i, v in enumerate(src) if v == value], k // 2):
+                out[i] = 1 - value
+        return out
+
+    def ff(*argv):
+        subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *argv], check=True)
+
+    def png(path, cells):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".raw")
+        tmp.write_bytes(bytes(200 if v else 40 for v in cells))
+        ff("-f", "rawvideo", "-pix_fmt", "gray", "-s", "16x16", "-i", str(tmp),
+           "-vf", "scale=320:320:flags=neighbor", "-frames:v", "1", str(path))
+        tmp.unlink()
+
+    def mp4(path, cells):
+        still = path.with_suffix(".src.png")
+        png(still, cells)
+        ff("-loop", "1", "-i", str(still), "-t", "0.5", "-r", "24", "-c:v", "libx264", "-crf", "12",
+           "-pix_fmt", "yuv420p", str(path))
+        still.unlink()
+
+    kie = "grok-imagine/image-to-video"
+    a, b = pattern(1), pattern(2)
+    redrawn = flip(a, 20, 3)      # тот же кадр, перерисованный моделью: 20 бит от своего
+
+    with tempfile.TemporaryDirectory() as t:
+        made = []
+
+        def project(frames, clips, srcs=None, model=None, takes=None, extra=None, verdicts=False):
+            root = Path(t) / f"p{len(made)}"
+            made.append(root)
+            srcs = srcs or list(clips)
+            sources = {s: {"desc": "тест", **(extra or {}).get(s, {})} for s in srcs}
+            lib.write_json(root / "clip-memory" / "script" / "shotlist.json",
+                           {"shots": [{"id": s, "src": s} for s in srcs], "sources": sources})
+            for name, cells in frames.items():
+                png(root / "frames" / f"{name}.png", cells)
+            for name, cells in (takes or {}).items():
+                png(root / "frames" / "_takes" / f"{name}.png", cells)
+            (root / "clips").mkdir(parents=True)
+            for name, cells in clips.items():
+                mp4(root / "clips" / f"{name}.mp4", cells)
+            if model:
+                (root / "clips" / "tasks.jsonl").write_text(
+                    "".join(json.dumps({"scene": n, "model": model}) + "\n" for n in clips), encoding="utf-8")
+            if verdicts:
+                lib.write_json(root / "clips" / "verdicts.json",
+                               [{"clip": f"{n}.mp4", "verdict": "accept", "scene_ok": True, "reason": "тест"}
+                                for n in clips])
+            return root
+
+        def case(desc, root, argv, code_want, frags=(), marker_want=None, absent=()):
+            # Перед каждым прогоном лежит маркер прежней проверки: не прошедший целиком не вправе его оставить.
+            lib.write_marker(root, "conformance-ok.json", {"gate": "conformance", "stale": True})
+            code, out = run_py("gate_conformance.py", "--project", str(root), *argv)
+            mpath = root / ".gates" / "conformance-ok.json"
+            fresh = mpath.exists() and not lib.read_json(mpath).get("stale")
+            stale = mpath.exists() and not fresh
+            want = (code_want == 0) if marker_want is None else marker_want
+            ok = (code == code_want and all(f in out for f in frags) and not any(f in out for f in absent)
+                  and fresh == want and not stale)
+            res.append((desc, ok, f"код {code}, новый маркер {fresh}, старый остался {stale}: {out}"))
+
+        batch = ["--verdicts-optional"]
+        two = {"S01": a, "S02": b}
+
+        # 1. пустая сверка
+        renamed = project(two, two)
+        lib.write_json(renamed / "clip-memory" / "script" / "shotlist.json",
+                       {"shots": [{"id": "S01", "src": "P1"}, {"id": "S02", "src": "P2"}],
+                        "sources": {"P1": {"desc": "т"}, "P2": {"desc": "т"}}})
+        case("сверка: src P1/P2 против файлов S01/S02 после партии — «сверено 0 из 2», отказ, старый маркер снят",
+             renamed, batch, 2, ["сверено 0 из 2", "S01.mp4, S02.mp4"])
+        case("сверка: тот же разнобой в итоговом прогоне — отказ, названы источники без ролика",
+             renamed, [], 2, ["P1, P2: нет clips", "S01.mp4"])
+        part = project(two, {"S01": a}, srcs=["S01", "S02"], verdicts=True)
+        case("сверка: часть партии (S02 ещё не снят) с --verdicts-optional — проходит, но маркера монтажа нет",
+             part, batch, 0, ["ЧАСТЬ ПАРТИИ", "S02"], marker_want=False)
+        case("сверка: та же часть партии в итоговом прогоне с вердиктами — отказ",
+             part, [], 2, ["S02: нет clips"])
+        case("сверка: все источники сняты и совпали — маркер записан",
+             project(two, two, verdicts=True), [], 0, ["2/2", "Монтаж разрешён"])
+        case("сверка: ролик есть, заказанного кадра нет — отказ и после партии",
+             project({}, {"S01": a}), batch, 2, ["не с чем сравнить"])
+        case("сверка: источник без ролика с причиной no_compare — проходит, причина напечатана, «без машинной сверки 1»",
+             project({"S01": a}, {"S01": a}, srcs=["S01", "T1"], extra={"T1": {"no_compare": "титр рисует монтаж"}},
+                     verdicts=True), [], 0, ["титр рисует монтаж", "без машинной сверки 1"])
+        case("сверка: no_compare без причины словами (true) не действует — отказ",
+             project({"S01": a}, {"S01": a}, srcs=["S01", "T1"], extra={"T1": {"no_compare": True}},
+                     verdicts=True), [], 2, ["T1: нет clips"])
+        sheet = project({"S01": a}, {"S01": a, "T1": b}, extra={"T1": {"no_compare": "сток, кадра нет"}})
+        code, out = run_py("gate_conformance.py", "--project", str(sheet), "--verdicts-optional", "--sheet")
+        page = sheet / "clips" / "_review" / "contact-sheet-01.jpg"
+        res.append(("сверка: источник без заказанного кадра (no_compare) не ломает общий лист «заказано / снято»",
+                    code == 0 and page.exists() and "contact-sheet-01.jpg" in out, out))
+        case("сверка: дубль S01_v2 без своего кадра сравнивается с frames/S01.png",
+             project({"S01": a}, {"S01_v2": a}), batch, 0, ["1/1"], marker_want=False)
+        case("сверка: перепутанные ролики — отказ, старый маркер снят",
+             project(two, {"S01": b, "S02": a}), batch, 2, ["это кадр «S02»"])
+
+        # 1а. монтаж открывает только приёмка (11.12.2026, «Hotel»: единственный источник
+        # снят по референсам, вердиктов нет, а гейт написал «Монтаж разрешён» при accept 0)
+        by_refs = {"T1": {"no_compare": "режим референсов, стартового кадра нет"}}
+        accept_other = [{"clip": "S09.mp4", "verdict": "accept", "scene_ok": True, "reason": "тест"}]
+        case("сверка: после партии все ролики сняты и совпали, вердиктов нет — проходит, маркера монтажа нет",
+             project(two, two), batch, 0, ["ПРОВЕРКА ПОСЛЕ ПАРТИИ", "2/2"], marker_want=False,
+             absent=["Монтаж разрешён"])
+        case("сверка: после партии единственный источник no_compare, вердиктов нет — маркера монтажа нет",
+             project({}, {"T1": a}, extra=by_refs), batch, 0, ["без машинной сверки 1"], marker_want=False,
+             absent=["Монтаж разрешён"])
+        unseen = project({}, {"T1": a}, extra=by_refs)
+        lib.write_json(unseen / "clips" / "verdicts.json", [])
+        case("сверка: итоговый прогон, источник no_compare, verdicts.json пустой — отказ «ни одного accept»",
+             unseen, [], 2, ["ни одного accept"])
+        lib.write_json(unseen / "clips" / "verdicts.json", accept_other)
+        case("сверка: источник no_compare с роликом, accept есть только по другому ролику — отказ, источник назван",
+             unseen, [], 2, ["T1: машина этот ролик не сверяла"])
+        case("сверка: источник no_compare с роликом и своим accept — маркер записан",
+             project({}, {"T1": a}, extra=by_refs, verdicts=True), [], 0,
+             ["без машинной сверки 1", "Монтаж разрешён"])
+        rejected = project(two, two)
+        lib.write_json(rejected / "clips" / "verdicts.json",
+                       [{"clip": "S01.mp4", "verdict": "reject", "scene_ok": True, "reason": "тест"}])
+        case("сверка: все ролики совпали, но в вердиктах только reject — отказ «ни одного accept»",
+             rejected, [], 2, ["ни одного accept"])
+
+        # 2. перерисованный первый кадр
+        good = project(two, {"S01": redrawn}, model=kie, takes={"S01_t1_raw": a})
+        d_own = g.hamming(g.ahash(ffmpeg, good / "clips" / "S01.mp4", 0),
+                          g.ahash(ffmpeg, good / "frames" / "S01.png"))
+        res.append(("сверка: синтетический перерисованный кадр отстоит от своего ровно на 20 бит",
+                    d_own == 20, str(d_own)))
+        case("сверка: Kie перерисовал кадр (20 бит), прочие далеко, копия своего в _takes не соперник — проходит по отрыву",
+             good, batch, 0, ["принят по отрыву", "перерисованных по отрыву: 1"], marker_want=False)
+        rep = lib.read_json(good / "clip-memory" / "reports" / "conformance.json")["sources"][0]
+        res.append(("сверка: в отчёте статус match_redraw с моделью и ближайшей чужой картинкой",
+                    rep.get("status") == "match_redraw" and rep.get("model") == kie
+                    and rep.get("next_picture") == "S02.png", str(rep)))
+        case("сверка: --threshold на командной строке правило отрыва выключает",
+             good, batch + ["--threshold", "12"], 2, ["дист 20 > 12"], absent=["принят по отрыву"])
+        case("сверка: тот же ролик без tasks.jsonl (не Kie) — отказ по порогу 12",
+             project(two, {"S01": redrawn}), batch, 2, ["дист 20 > 12"])
+        case("сверка: другая модель в tasks.jsonl допуска не получает",
+             project(two, {"S01": redrawn}, model="some-vendor/no-redraw-rule"), batch, 2, ["дист 20 > 12"])
+        room = flip(a, 26, 4)        # другой кадр той же комнаты: от своего S01 в пределах допуска
+        case("сверка: чужой ролик из той же комнаты (26 бит от своего), его кадр в проекте есть — отказ",
+             project({"S01": a, "S02": room}, {"S01": room}, model=kie), batch, 2,
+             ["отрыв мал", "frames/S02.png на дист 0"], absent=["принят по отрыву"])
+        old_take = flip(a, 22, 7)    # старый дубль того же кадра; ролик снят с него, а не с нынешнего
+        case("сверка: ролик старого дубля той же комнаты (дубль в frames/_takes) — в пределах допуска, но отрыв мал, отказ",
+             project(two, {"S01": flip(old_take, 4, 5)}, model=kie, takes={"S01-t2": old_take}), batch, 2,
+             ["отрыв мал", "_takes/S01-t2.png"], absent=["принят по отрыву", "выше допуска"])
+        case("сверка: свой кадр дальше допуска 28 — отказ, даже если прочие далеко",
+             project(two, {"S01": flip(a, 40, 6)}, model=kie), batch, 2, ["выше допуска 28"])
+        case("сверка: в frames/ одна картинка, отрыв не на чем проверить — отказ",
+             project({"S01": a}, {"S01": redrawn}, model=kie), batch, 2, ["не на чем"])
+    return res
 
 
 if __name__ == "__main__":

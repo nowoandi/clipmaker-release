@@ -1,0 +1,33 @@
+{
+  "name": "clipmaker",
+  "version": "0.8.64",
+  "description": "AH · ClipMaker — студия музыкальных AI-клипов: роли от ресёрчера темы и сценариста до оператора, монтажёра и приёмщика. Тема и трек на входе, готовое решение на выходе. Правила в коде: гейты бросают исключение, хук PreToolUse не пускает платную съёмку без предполёта и монтаж без приёмки. Одна рабочая среда с Claude: те же проекты, канон, библиотеки и книга расходов.",
+  "author": {
+    "name": "Andrej Hermann"
+  },
+  "license": "MIT",
+  "keywords": [
+    "clipmaker",
+    "music-video",
+    "kie",
+    "ffmpeg",
+    "beat-sync",
+    "gates",
+    "suno"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "ClipMaker",
+    "shortDescription": "Студия музыкальных AI-клипов и hook'ов с обязательными гейтами",
+    "longDescription": "ClipMaker ведёт клип от темы и трека до готового файла: ресёрч, сценарий, канон, раскадровка, смета, якоря, кадры, съёмка, приёмка, монтаж, упаковка для Suno и YouTube. Платный шаг останавливает хук, пока не пройдены его гейты и предполёт денег; одним клипом одновременно занимается один агент, Claude или Codex (.gates/owner.json). До «да» Админа на питч деньги не тратятся. Общие правила папки клипов — AGENTS.md и CLAUDE.md в C:\\ClipMaker\\projects.",
+    "developerName": "Andrej Hermann",
+    "category": "Productivity",
+    "capabilities": [
+      "music-video-production",
+      "evidence-gates",
+      "budget-preflight",
+      "shared-workspace-with-claude"
+    ],
+    "defaultPrompt": "Посмотри шаг проекта через clip_status.py и веди клип по ClipMaker, не обходя гейты и не тратя кредиты без моего «да»."
+  }
+}

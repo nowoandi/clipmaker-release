@@ -1,0 +1,294 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ClipMaker logo_bang</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<body>
+<script src="/three-kit.js"></script>
+<script src="/cfg.js"></script>
+<script>
+// Страница-движок для scripts/logo_bang.py: символ взрывается в сотни нот, камера пролетает сквозь них, ноты
+// собираются в надпись. Каждый кадр — функция только времени, поэтому рендер повторяем: renderFrame(i) рисует кадр i.
+// Сцена выросла из пробы «П.А.М.П. — большой взрыв» 13.12.2026. Админ сравнил её с версией Blender/Cycles:
+// «особо разницы нет», и попросил «добавить простой вариант» в ClipMaker. Поэтому здесь браузерная версия:
+// минута на ролик вместо 13 и только Chrome, который уже есть.
+//
+// Все числа сцены поставлены на ролик 10 с с ударом на 2,5 с. Другую длину и момент удара даёт растяжение времени
+// tau(t): до удара и после него своим масштабом, а сцена продолжает считать в исходных секундах.
+(async () => {
+const { THREE, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, RoomEnvironment, MeshSurfaceSampler, opentype } = window.KIT;
+const C = window.CFG;     // {w, h, fps, duration, boom, text, symbol, metal, seed}
+const W = C.w, H = C.h, FPS = C.fps;
+const T_BOOM = 2.5, T_GATHER = 6.9, T_LOGO = 8.2;
+const N_NOTES = 520;
+const LOGO_Z = -40;
+const kAfter = (C.duration - C.boom) / 7.5;
+const tau = t => t < C.boom ? t * T_BOOM / C.boom : T_BOOM + (t - C.boom) / kAfter;
+
+// Металлы. Золото — то, что Админ видел и принял; остальные заданы теми же ролями цветов.
+const METALS = {
+  gold:   { color: 0xf0a83a, logo: 0xe0952c, emissive: 0xff7a10, hue: [0.09, 0.13], sat: [0.7, 1], lit: [0.5, 0.68], glow: [[255,220,150],[255,140,40]], halo: 0xffa040, boom: 0xffb040, spark: 0xffb060, ring: 0xffc070, flash: 0xffe0b0, flare: 0xffd38a },
+  silver: { color: 0x9aa1ad, logo: 0x8c93a0, emissive: 0x3050a0, hue: [0.58, 0.62], sat: [0.05, 0.2], lit: [0.42, 0.58], glow: [[220,235,255],[120,160,255]], halo: 0x9fc0ff, boom: 0xb0c8ff, spark: 0xc0d4ff, ring: 0xc8dcff, flash: 0xe8f0ff, flare: 0xd8e6ff },
+  rose:   { color: 0xf0a090, logo: 0xe08c7c, emissive: 0xff5070, hue: [0.98, 1.02], sat: [0.5, 0.8], lit: [0.55, 0.72], glow: [[255,210,200],[255,90,120]], halo: 0xff8090, boom: 0xff9080, spark: 0xffa090, ring: 0xffb0a0, flash: 0xffe0d8, flare: 0xffc0b0 },
+  copper: { color: 0xe07a40, logo: 0xc86a34, emissive: 0xff4a10, hue: [0.04, 0.07], sat: [0.7, 0.95], lit: [0.42, 0.6], glow: [[255,200,150],[255,100,30]], halo: 0xff7a30, boom: 0xff8a30, spark: 0xff9050, ring: 0xffa060, flash: 0xffd0a0, flare: 0xffb070 },
+};
+const M = METALS[C.metal];
+
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(C.seed);
+const rr = (a, b) => a + (b - a) * rnd();
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const easeInOutCubic = x => { x = clamp01(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const easeOutExpo = x => x <= 0 ? 0 : 1 - Math.pow(2, -10 * Math.min(1, x));
+
+// ---------- рендер ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x030208);
+scene.fog = new THREE.FogExp2(0x0a0614, 0.014);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 400);
+
+const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+// Порог свечения 0,88: ниже него золото на пробе засвечивалось в белое.
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.5, 0.88);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- свет ----------
+scene.add(new THREE.AmbientLight(0x332244, 0.6));
+const key = new THREE.DirectionalLight(0xfff0d0, 2.2); key.position.set(4, 6, 10); scene.add(key);
+const rim = new THREE.DirectionalLight(0x7a5cff, 1.4); rim.position.set(-6, -2, -8); scene.add(rim);
+const boomLight = new THREE.PointLight(M.boom, 0, 60, 1.6); scene.add(boomLight);
+const glint = new THREE.PointLight(0xffffff, 0, 10, 2); scene.add(glint);
+
+const metal = () => new THREE.MeshStandardMaterial({ color: M.color, metalness: 1, roughness: 0.3, envMapIntensity: 0.75, emissive: M.emissive, emissiveIntensity: 0 });
+
+// ---------- шрифты в геометрию ----------
+async function loadFont(url) { return opentype.parse(await (await fetch(url)).arrayBuffer()); }
+function missing(font, text) { return [...text].filter(ch => ch.trim() && font.charToGlyph(ch).index === 0); }
+function textShapes(font, text, size) {
+  const sp = new THREE.ShapePath();
+  for (const c of font.getPath(text, 0, 0, size).commands) {
+    if (c.type === 'M') sp.moveTo(c.x, -c.y);
+    else if (c.type === 'L') sp.lineTo(c.x, -c.y);
+    else if (c.type === 'Q') sp.quadraticCurveTo(c.x1, -c.y1, c.x, -c.y);
+    else if (c.type === 'C') sp.bezierCurveTo(c.x1, -c.y1, c.x2, -c.y2, c.x, -c.y);
+  }
+  return sp.toShapes(false);
+}
+function extrude(font, text, height, depthK = 0.16) {
+  // Строим в размере 100 и масштабируем: у шрифтов разные единицы, нужна одна видимая высота.
+  const g = new THREE.ExtrudeGeometry(textShapes(font, text, 100), { depth: 100 * depthK, bevelEnabled: true, bevelThickness: 3, bevelSize: 1.8, bevelSegments: 3, curveSegments: 10 });
+  g.computeBoundingBox();
+  const bb = g.boundingBox, s = height / (bb.max.y - bb.min.y);
+  g.center(); g.scale(s, s, s); g.computeVertexNormals();
+  return g;
+}
+
+function glowTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  const [a, b] = M.glow;
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.2, `rgba(${a},0.8)`);
+  gr.addColorStop(0.5, `rgba(${b},0.25)`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(c);
+}
+const glowTex = glowTexture();
+
+// ---------- сцена ----------
+const [sym, serif] = await Promise.all([loadFont('/font/symbol.ttf'), loadFont('/font/logo.ttf')]);
+const GLYPHS = ['♩', '♪', '♫', '♬', '♭', '♯'];
+const lost = { symbol: missing(sym, C.symbol + GLYPHS.join('')), text: missing(serif, C.text) };
+if (lost.symbol.length || lost.text.length) { window.problem = lost; window.ready = true; return; }
+
+function points(n, size, color, opacity, fn) {
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) pos.set(fn(i), i * 3);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const m = new THREE.PointsMaterial({ size, color, transparent: true, opacity, map: glowTex, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, sizeAttenuation: true });
+  return new THREE.Points(g, m);
+}
+const stars = points(5000, 0.35, 0xd8c8ff, 0.8, () => { const r = rr(60, 180), a = rr(0, Math.PI * 2), b = Math.acos(rr(-1, 1)); return [r * Math.sin(b) * Math.cos(a), r * Math.sin(b) * Math.sin(a), r * Math.cos(b) - 30]; });
+scene.add(stars);
+const dust = points(1800, 0.12, M.spark, 0.5, () => [rr(-14, 14), rr(-24, 24), rr(-60, 14)]);
+scene.add(dust);
+
+// Символ, который взрывается (по умолчанию скрипичный ключ).
+const clefGeo = extrude(sym, C.symbol, 7.2, 0.12);
+const clefMat = metal();
+const clef = new THREE.Mesh(clefGeo, clefMat);
+scene.add(clef);
+const clefHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: M.halo, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending }));
+clefHalo.scale.set(12, 12, 1); clefHalo.position.z = -1.5; scene.add(clefHalo);
+
+// Надпись. Ширина — 86 % видимой ширины кадра у надписи (на пробе 1080x1920 это 5,3 единицы), высота не больше
+// пятой части кадра: короткое слово в квадрате и в горизонтали иначе вырастает на весь экран.
+const logoGeo = extrude(serif, C.text, 1.15, 0.22);
+logoGeo.computeBoundingBox();
+{
+  const bb = logoGeo.boundingBox, w = bb.max.x - bb.min.x, h = bb.max.y - bb.min.y;
+  const vspan = 2 * 11.8 * Math.tan(THREE.MathUtils.degToRad(25)), hspan = vspan * W / H;
+  const s = Math.min(0.86 * hspan / w, 0.2 * vspan / h);
+  logoGeo.scale(s, s, s);
+}
+// Лицо букв смотрит прямо в камеру и зеркалит белый свет окружения; меньше окружения — виден металл.
+const logoMat = metal(); logoMat.transparent = true; logoMat.opacity = 0; logoMat.envMapIntensity = 0.5; logoMat.roughness = 0.5; logoMat.color.set(M.logo);
+const logo = new THREE.Mesh(logoGeo, logoMat); logo.position.z = LOGO_Z; scene.add(logo);
+const logoSampler = new MeshSurfaceSampler(logo).build();
+
+const clefSampler = new MeshSurfaceSampler(clef).build();
+const notes = [];
+const meshes = GLYPHS.map(ch => {
+  const m = new THREE.InstancedMesh(extrude(sym, ch, 1, 0.18), metal(), Math.ceil(N_NOTES / GLYPHS.length));
+  m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.frustumCulled = false; scene.add(m);
+  return m;
+});
+const tmpP = new THREE.Vector3(), tmpN = new THREE.Vector3();
+const tint = new THREE.Color();
+for (let i = 0; i < N_NOTES; i++) {
+  const type = i % GLYPHS.length, slot = Math.floor(i / GLYPHS.length);
+  clefSampler.sample(tmpP, tmpN);
+  const p0 = tmpP.clone();
+  // Конечное место — трубка вокруг оси полёта: камера пролетает сквозь облако и не врезается в ноты.
+  const a = rr(0, Math.PI * 2), R = 1.6 + Math.pow(rnd(), 1.6) * 13, z = rr(-36, 10);
+  const pf = new THREE.Vector3(Math.cos(a) * R, Math.sin(a) * R * 1.35, z);
+  logoSampler.sample(tmpP, tmpN);
+  const pl = tmpP.clone().add(new THREE.Vector3(0, 0, LOGO_Z));
+  notes.push({
+    type, slot, p0, pf, pl,
+    size: rr(0.45, 1.15),
+    rot0: new THREE.Euler(rr(0, 6.28), rr(0, 6.28), rr(0, 6.28)),
+    spin: new THREE.Vector3(rr(-2, 2), rr(-2, 2), rr(-1, 1)),
+    drift: new THREE.Vector3(rr(-.3, .3), rr(-.3, .3), rr(-.2, .2)),
+    k: rr(2.2, 4.2),
+    delay: rr(0, 0.9),
+    side: new THREE.Vector3(Math.cos(a), Math.sin(a), 0),
+  });
+  tint.setHSL(rr(...M.hue) % 1, rr(...M.sat), rr(...M.lit));
+  meshes[type].setColorAt(slot, tint);
+}
+meshes.forEach(m => m.instanceColor.needsUpdate = true);
+
+const N_SPARK = 3500;
+const sparkV = new Float32Array(N_SPARK * 3);
+for (let i = 0; i < N_SPARK; i++) { const s = rr(6, 40), a = rr(0, 6.28), b = Math.acos(rr(-1, 1)); sparkV.set([s * Math.sin(b) * Math.cos(a), s * Math.sin(b) * Math.sin(a) * 1.3, s * Math.cos(b)], i * 3); }
+const sparks = points(N_SPARK, 0.2, M.spark, 0, () => [0, 0, 0]);
+sparks.material.fog = true; scene.add(sparks);
+
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 128), new THREE.MeshBasicMaterial({ color: M.ring, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+scene.add(ring);
+const flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: M.flash, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+scene.add(flash);
+const logoFlare = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: M.flare, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending }));
+logoFlare.position.set(0, 0, LOGO_Z + 0.5); scene.add(logoFlare);
+
+// ---------- время (исходные секунды) ----------
+function camZ(t) {
+  if (t < T_BOOM) return 16 - 3 * smooth(t / T_BOOM);
+  if (t < 7.6) return 13 + (-27 - 13) * easeInOutCubic((t - T_BOOM) / (7.6 - T_BOOM));
+  return -27 - 1.2 * smooth((t - 7.6) / 2.4);
+}
+
+const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3(), eul = new THREE.Euler();
+const bez = (a, b, c, u) => a.clone().multiplyScalar((1 - u) * (1 - u)).add(b.clone().multiplyScalar(2 * (1 - u) * u)).add(c.clone().multiplyScalar(u * u));
+
+function update(t) {
+  const dtB = t - T_BOOM, boomed = dtB >= 0;
+
+  // Камера: медленный наезд, тряска от удара, пролёт сквозь оркестр нот, остановка у надписи.
+  const z = camZ(t);
+  const fly = smooth((t - 3) / 1.5) * (1 - smooth((t - 7) / 1.2));
+  const shake = boomed ? Math.exp(-dtB * 5) * 0.25 : 0;
+  camera.position.set(Math.sin(t * 1.3) * 0.9 * fly + Math.sin(t * 53) * shake, Math.cos(t * 0.9) * 0.6 * fly + Math.cos(t * 47) * shake, z);
+  camera.lookAt(Math.sin(t * 1.3 + 0.6) * 0.5 * fly, Math.cos(t * 0.9 + 0.6) * 0.3 * fly, z - 12);
+  camera.rotateZ(Math.sin(t * 0.8) * 0.12 * fly);
+  camera.fov = 50 + 14 * fly;
+  camera.updateProjectionMatrix();
+
+  // Символ: дышит, разгорается и исчезает в момент удара.
+  const pre = clamp01(t / T_BOOM);
+  const pulse = 1 + 0.03 * Math.sin(t * 9) * pre;
+  const kill = boomed ? 1 - smooth(dtB / 0.12) : 1;
+  clef.scale.setScalar(pulse * kill + 1e-4);
+  clef.rotation.y = -0.6 + 0.8 * smooth(t / T_BOOM);
+  clefMat.emissiveIntensity = 0.05 + 0.45 * Math.pow(pre, 3);
+  clefHalo.material.opacity = (0.12 + 0.3 * Math.pow(pre, 2)) * kill;
+  clef.visible = kill > 0.001;
+
+  flash.material.opacity = boomed ? Math.exp(-dtB * 6) * 0.75 : 0;
+  flash.scale.setScalar(boomed ? 6 + 30 * easeOutExpo(dtB * 2) : 0.01);
+  ring.material.opacity = boomed ? Math.max(0, 0.9 - dtB * 1.1) : 0;
+  ring.scale.setScalar(boomed ? 0.1 + 34 * easeOutExpo(dtB * 1.2) : 0.01);
+  boomLight.intensity = boomed ? 900 * Math.exp(-dtB * 3) : 30 * Math.pow(pre, 2);
+  bloom.strength = 0.55 + (boomed ? 0.9 * Math.exp(-dtB * 4) : 0) + 0.3 * smooth((t - T_LOGO) / 0.3) * Math.exp(-Math.max(0, t - T_LOGO - 0.3) * 2.5);
+
+  const sp = sparks.geometry.attributes.position.array;
+  const f = boomed ? (1 - Math.exp(-1.8 * dtB)) / 1.8 : 0;
+  for (let i = 0; i < N_SPARK * 3; i++) sp[i] = sparkV[i] * f;
+  sparks.geometry.attributes.position.needsUpdate = true;
+  sparks.material.opacity = boomed ? 0.55 * Math.max(0, 1 - dtB / 2.4) : 0;
+
+  // Ноты: вылет из символа -> дрейф и вращение -> слёт в надпись по дуге в обход камеры.
+  for (const n of notes) {
+    let s = 0;
+    if (boomed) {
+      const e = 1 - Math.exp(-n.k * dtB);
+      pos.copy(n.p0).lerp(n.pf, e).addScaledVector(n.drift, dtB);
+      s = n.size * Math.min(1, dtB * 6);
+      const g = clamp01((t - T_GATHER - n.delay) / 1.3);
+      if (g > 0) {
+        const u = easeInOutCubic(g);
+        const ctrl = n.side.clone().multiplyScalar(9).setZ(Math.min(pos.z, camZ(T_GATHER + n.delay) - 6));
+        pos.copy(bez(pos.clone(), ctrl, n.pl, u));
+        s *= 1 - 0.85 * u;
+      }
+      s *= 1 - smooth((t - T_LOGO - 0.35 - n.delay * 0.3) / 0.5);
+      eul.set(n.rot0.x + n.spin.x * dtB, n.rot0.y + n.spin.y * dtB, n.rot0.z + n.spin.z * dtB);
+    } else {
+      pos.copy(n.p0); eul.copy(n.rot0);
+    }
+    q.setFromEuler(eul); sc.setScalar(Math.max(s, 1e-4));
+    m4.compose(pos, q, sc);
+    meshes[n.type].setMatrixAt(n.slot, m4);
+  }
+  meshes.forEach(m => { m.instanceMatrix.needsUpdate = true; m.material.emissiveIntensity = boomed ? 1.2 * Math.exp(-dtB * 2.5) + 0.04 : 0; });
+
+  // Надпись: проступает, когда долетают ноты, потом блик пробегает по буквам.
+  const L = smooth((t - T_LOGO + 0.2) / 0.7);
+  logoMat.opacity = L;
+  logo.visible = L > 0.001;
+  logo.scale.setScalar(0.92 + 0.08 * easeOutExpo((t - T_LOGO + 0.2) / 1.2));
+  logo.rotation.y = 0.18 * (1 - smooth((t - T_LOGO) / 1.6)) - 0.06;
+  // Наклон +0,12: при -0,08 лицо букв ловило белое окружение и засвечивалось (проба 13.12.2026).
+  logo.rotation.x = 0.12;
+  logoMat.emissiveIntensity = 0.5 * Math.exp(-Math.max(0, t - T_LOGO) * 2.2) * L + 0.02;
+  logoFlare.material.opacity = L * (0.3 * Math.exp(-Math.max(0, t - T_LOGO) * 1.8) + 0.05);
+  logoFlare.scale.set(14, 5, 1);
+  const gl = clamp01((t - 8.9) / 0.9);
+  glint.position.set(-3.5 + 7 * gl, 0.4, LOGO_Z + 1.5);
+  glint.intensity = Math.sin(gl * Math.PI) * 25;
+
+  stars.rotation.z = t * 0.01;
+  dust.position.y = Math.sin(t * 0.3) * 0.4;
+}
+
+window.renderFrame = (i) => { update(tau(i / FPS)); composer.render(); return true; };
+window.info = () => {
+  const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return { gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '?', logo_verts: logoGeo.attributes.position.count };
+};
+window.ready = true;
+})().catch(e => { window.problem = { error: String(e && e.stack || e) }; window.ready = true; });
+</script>

@@ -18,10 +18,23 @@ budget.json) → `gate_preflight.py` → съёмка → `check` (формат,
 Потолки в `config/paths.json`: `order_max_scenes` 8, `order_max_seconds` 60 (считаются по снимаемым сценам; секунды — сумма
 длительностей сцен: у сцены может быть своя `duration`, иначе `video.duration`), `order_max_ref_scenes` 12
 (кадры-референсы `ref_only`, видео по ним не заказывается). Проект с настоящим шот-листом гейт не принимает.
+**Ремейк по референсу** (с 22.11.2026, `/clipmaker:clip-remake`) стоит перед быстрой полосой: `remake.py read` (копия
+референса, склейки, кадры подряд, речь) → `motion.json` глазами → `remake.py check` (гейт разбора, MOTION.md, маркер
+`remake-ok.json`) → MOTION.md человеку → `remake.py order` (order.json, формат как у референса) → быстрая полоса целиком →
+`remake.py assemble` (монтаж по таймингу оригинала, `final/compare.mp4`). Деньги держат гейты быстрой полосы.
+**Клип целиком одной ролью** (с 22.12.2026, `/clipmaker:clip-film`, по разбору клипа Codex «Oscar»): полный
+клип под песню без цепочки ролей. Порядок: трек и `grid.json` → `clip_film.py grid` (заготовка: план = половина дубля модели,
+источники парами) → `film/story.txt` и `film/scenes.txt` → `init` (shotlist, project, якоря; gate_script, gate_density,
+gate_prompts, gate_lang, повторы) → `frames --key` и `review` с проверкой лица → `board` и `estimate`, «да» Админа
+(`--approve`) → `frames`, `review`, `check` → `shoot --probe` (трудные) → `shoot` (партии: предполёт → video.js → книга →
+сверка) → clip-guardian и gate_conformance → `assemble` → gate_assembly. Хук держит `shoot` (смета mode film с «да»),
+`frames` (гейты разработки) и `assemble` (сверка).
 Контракт отчётов — `shared/decision-contract.md`. Память — `shared/memory-protocol.md`.
 
 ```text
 0.  Директор — читает doctor/lessons.md, создаёт память проекта, сбрасывает fragments/
+    БИБЛИОТЕКА:  ref_library.py find — принятые Админом герои, животные, места лежат вне проектов
+                 (paths.json → ref_library); подошедшее берётся (use), а не рисуется заново
     НОВЫЙ КЛИП: clip_scaffold.py --name "Название" — своя папка, свои порты панелей,
                 свой реестр скачанного (R32). Копировать чужую папку и скрипты нельзя.
 
@@ -30,6 +43,10 @@ A.  clip-researcher            → research/dossier.md, genre-map.md, references
 B.  clip-musicologist          → song/grid.json, structure.md, words.json     ‖ параллельно с A
     ГЕЙТ РЕСЁРЧА: gate_research.py — есть досье, жанровая карта, факт-банк, сетка такта
 C.  clip-screenwriter          → script/logline.md, script/treatment.md
+    ПОЛКА ПРИЁМОВ: trick_shelf.py pick --for clip — один приём на ролик из того, чего мы ещё не делали
+                   (paths.json → trick_library); в тритменте строка «Приём: <id>», после приёмки итог — mark (R42)
+    ПОЛКА ИДЕЙ: idea_shelf.py find — когда героя, образ или замысел предстоит придумать: готовые промпты и картинки
+                лежат вне плагина вместе со своим скриптом (paths.json → idea_library); взятое — «Образ: <номер>» (R43)
 D.  clip-production-designer   → canon/anchor-brief.json, канон в project.json   ┐ параллельно
 E.  clip-dop                   → canon/camera.json                              ┘
     ГЕЙТ ПЛОТНОСТИ: gate_density.py — различимых установок хватает на этот темп (R26).
@@ -39,6 +56,8 @@ E.  clip-dop                   → canon/camera.json                            
 F.  clip-storyboard            → script/direction.md, script/shotlist.json
     ГЕЙТ СЦЕНАРИЯ: gate_script.py — кадры привязаны к долям, сумма = длине трека (у hook — окна),
                    у каждого кадра якоря и назначение, нет двух одинаковых подряд
+                   + швы, состояния, направление и удар, если записаны (R44); сложные
+                   источники (hard_ru) идут в кадры и съёмку первыми
 G.  clip-prompt-writer         → scenes[] в project.json, canon.silence
     ГЕЙТ ПРОМПТОВ: gate_prompts.py — длина (R05), silence (R02), мусорные теги (R07).
                    Красный только по ТЕКСТАМ сцен; незалитые якоря едут в маркере
@@ -72,15 +91,16 @@ J.  clip-frames                → frames/S*.png   (+запас 20–30% на в
       Для Инстаграма, TikTok, Shorts, рекламы — включены; у suno-hook запрещены, выжигание отказывает.
     ★ МЕСТО (с 0.8.30): kind place → set: три плана, beauty_ru, 1–3 цвета, story_props — иначе
       gate_prompts без маркера; новое место — Админу 2–3 вариантами до кадров.
-    ★ ПОЛКА ДВИЖЕНИЙ (с 0.8.28): shared/motion-refs/ — раскадровка и промпт берут движение с полки;
-      нет на полке — shared/motion-refs/wanted.md, референсы ищутся отдельно, а не по ходу прогона.
+    ★ ПОЛКА ДВИЖЕНИЙ (с 0.8.28; с 0.8.63 вне плагина, paths.json → motion_refs) — раскадровка и промпт берут движение с полки;
+      нет на полке — wanted.md там же, референсы ищутся отдельно, а не по ходу прогона.
     ★ ГЛАЗ ОПЕРАТОРА (с 0.8.28): clip-guardian разбирает каждый кадр по camera.json → checks —
       свет, камера, цвет, физика, люди → reports/frames-review.json; gate_frames.py → exit 0.
       Предполёт видео без принятого разбора ЭТОГО файла кадра (sha1) партию не пускает.
 
 K.  clip-shoot                → clips/S*.mp4, clips/S*_v2.mp4  (партии 4–5, предполёт на каждую)
     ГЕЙТ СООТВЕТСТВИЯ: gate_conformance.py --verdicts-optional ПОСЛЕ КАЖДОЙ ПАРТИИ —
-                       ошибка ловится на пяти роликах, а не на сорока четырёх
+                       ошибка ловится на пяти роликах, а не на сорока четырёх; маркер монтажа
+                       этот прогон не пишет, монтаж открывает итоговый прогон после приёмки (M)
     ГЕЙТ ПРЕДПОЛЁТА: gate_preflight.py + PreToolUse-хук — физическая блокировка
 
 --- ПРИЁМКА И ПОСТ ---
@@ -111,7 +131,7 @@ Q.  clip-doctor                → doctor/lessons.md, known-issues.md, fix-queue
 A.  ПАСПОРТ ТОВАРА            → product/product.json + фото      ← остановка: анкета одним блоком
     ГЕЙТ ТОВАРА:   gate_product.py — фото на месте, must_match не пуст, площадка названа,
                    формат кадра (aspect, умолчание 3:4) совпадает с project.json,
-                   для ad — слоган и крючок
+                   для ad — слоган и крючок; цена и оценка, если заполнены, сверены
 B.  ad-storyboard             → script/treatment.md   (бриф ролика: оффер, акты, что меняется)
 C.  clip-production-designer ‖ clip-dop → canon/anchor-brief.json (якорь `product`), camera.json
 D.  ad-storyboard             → script/shotlist.json  (form: ad, длина планов в СЕКУНДАХ)
@@ -154,6 +174,8 @@ K.  ad_assemble.py            → output/<проект>-<формат>.mp4  (ж�
     gate_script / gate_density           — меряют окно, а не трек (0.8.24)
 2.  разработка → питч → якоря → кадры → видео → приёмка — как у клипа; предполёт с --provider (0.8.26)
 3.  монтаж                               — длина = окно; спасать снятое до пересъёмки (shared/suno/02-montage.md)
+3а. light_fx.py (по желанию)             — свет кодом поверх принятого монтажа: звёзды, лампы на удар, луна на слове;
+                                           бесплатно; после него cut_review заново (shared/suno/06-light-fx.md, R41)
 4.  suno_pack.py                         — 9:16, 10 с … 4 мин, длина = окно; звук трека вместо звука модели;
                                            копия ≤ 9,5 МБ под загрузку; publish/suno-hook.json (status: ready)
 5.  загрузка на suno.com                 ← остановка: «да» на загрузку и отдельное «да» на подпись
@@ -184,8 +206,8 @@ K.  ad_assemble.py            → output/<проект>-<формат>.mp4  (ж�
 | Предполёт | `gate_preflight.py` + хук | свежий маркер на ОДНУ партию | съёмка физически не запускается |
 | Качество | `clip-guardian` | ролики просмотрены целиком, вердикты в файле, дефекты названы | возврат на съёмку точечно |
 | Сборка | `gate_assembly.py` | длительность = треку ±1 с, лист кадров снят | пересборка, не «поверить логу» |
-| Соответствие | `gate_conformance.py` | первый кадр = заказанный кадр; у каждого accept есть `scene_ok` и причина (R31) | точечная пересъёмка или переименование |
-| Товар (реклама) | `gate_product.py` | фото существуют, `must_match` не пуст, площадка названа, формат кадра `aspect` согласован с `project.json`; для `ad` — слоган и крючок | чинить паспорт, ролик не придумывается; формат — `--apply-aspect` |
+| Соответствие | `gate_conformance.py` | первый кадр = заказанный кадр; в вердиктах есть accept, у каждого `scene_ok` и причина; ролик без машинной сверки (`no_compare`) принят своим accept (R31) | точечная пересъёмка или переименование; нет вердикта — приёмка |
+| Товар (реклама) | `gate_product.py` | фото существуют, `must_match` не пуст, площадка названа, формат кадра `aspect` согласован с `project.json`; для `ad` — слоган и крючок; блоки `price` и `rating`, если заполнены: числа цены сходятся, срок акции не прошёл, у оценки есть ссылка и дата | чинить паспорт, ролик не придумывается; формат — `--apply-aspect` |
 | Рекламный сценарий | `gate_ad_script.py` | якорь товара у каждого кадра с вещью, товар в финале `ad`, сумма секунд сходится, формат кадра не разошёлся с `project.json` | вернуть ad-storyboard, максимум 2 круга |
 
 ## Что происходит при обрыве

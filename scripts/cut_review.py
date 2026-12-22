@@ -77,10 +77,61 @@ def detect_cuts(ffmpeg, video, thr=0.35):
     return [round(float(x), 3) for x in re.findall(r"pts_time:([0-9.]+)", r.stderr or "")]
 
 
+def planned_cuts(pdir, window_start, dur, grid=None):
+    """Секунды склеек монтажа по шот-листу: начала включённых планов с track_s, отсчитанные от окна трека.
+
+    11.12.2026, «Hotel»: --auto с порогом 0,35 нашёл 5 склеек из 7 — метель → звёзды и ещё одна
+    мягкая склейка шли при близкой яркости. Шот-лист знает, где склейки заказаны; без него сверять не с чем."""
+    path = Path(pdir) / "clip-memory" / "script" / "shotlist.json"
+    if not path.exists():
+        return []
+    try:
+        shots = lib.read_json(path).get("shots") or []
+    except Exception:
+        return []
+    out = set()
+    # 12.12.2026, «Lima»: track_s в шот-листе нет (контракт держит доли), и сверка молчала —
+    # --auto пропустил мягкую склейку на 7,54 с без единого слова. Секунды планов считает shot_spans по сетке.
+    live = [s for s in shots if s.get("enabled", True)]
+    if grid and not any(isinstance(s.get("track_s"), (list, tuple)) for s in live):
+        try:
+            window = lib.hook_window(grid)
+        except ValueError:
+            window = None
+        for st, _en, _ex in lib.shot_spans(grid, live, window)[1:]:
+            at = round(st - window_start, 3)
+            if 0.2 < at < dur - 0.2:
+                out.add(at)
+        return sorted(out)
+    for s in shots:
+        t = s.get("track_s")
+        if s.get("enabled", True) and isinstance(t, (list, tuple)) and len(t) == 2:
+            try:
+                at = round(float(t[0]) - window_start, 3)
+            except (TypeError, ValueError):
+                continue
+            if 0.2 < at < dur - 0.2:
+                out.add(at)
+    return sorted(out)
+
+
 def grab(ffmpeg, video, t, out_png, size="108x192"):
     t = max(0.0, t)
-    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", str(video),
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.4f}", "-i", str(video),
                     "-frames:v", "1", "-s", size, str(out_png)], check=True)
+
+
+def around_cut(t, fps):
+    """Секунды, по которым -ss отдаёт последний кадр перед склейкой и второй кадр после неё.
+
+    ffmpeg с -ss до -i выдаёт первый кадр, чьё время не меньше заданного. 11.12.2026, «Hotel»: склейка
+    на 13,7083 с, кадр «до» брался по 13,7083 − 1/24 = 13,6667, округлённому до «13,667» — это уже после
+    начала последнего кадра плана, и ffmpeg отдал первый кадр следующего: один план мерился с обеих
+    сторон (яркость 55 → 55, взгляд 0 %). Склейка привязывается к сетке кадров, а время берётся в
+    середине промежутка между кадрами: округление его не сдвигает за границу. Секунды склейки, поданные
+    с ошибкой меньше полукадра (13,70 или 13,71 вместо 13,7083), дают те же кадры."""
+    n = round(t * fps)
+    return max(0.0, (n - 1.5) / fps), (n + 0.5) / fps
 
 
 def frame_stats(png):
@@ -116,7 +167,7 @@ def rhythm_info(cut_track, beats, words):
     return info
 
 
-def measure(ffmpeg, video, cuts, fps, window_start, beats, words, sheet_dir):
+def measure(ffmpeg, video, cuts, fps, window_start, beats, words, sheet_dir, events=None):
     import numpy as np
     from PIL import Image
     res = []
@@ -124,8 +175,7 @@ def measure(ffmpeg, video, cuts, fps, window_start, beats, words, sheet_dir):
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         for i, t in enumerate(cuts, 1):
-            one = 1.0 / fps
-            before, after = max(0.0, t - one), t + one
+            before, after = around_cut(t, fps)
             pb, pa = td / f"b{i}.png", td / f"a{i}.png"
             grab(ffmpeg, video, before, pb)
             grab(ffmpeg, video, after, pa)
@@ -138,7 +188,12 @@ def measure(ffmpeg, video, cuts, fps, window_start, beats, words, sheet_dir):
             r = rhythm_info(window_start + t, beats, words) if (beats or words) else {}
             if r.get("beat_offset_fraction") is not None and r["beat_offset_fraction"] > BEAT_FRACTION_OFF:
                 hints.append(f"ритм: склейка в {r['beat_offset_s']:+.2f} с от ближайшей доли ({int(r['beat_offset_fraction'] * 100)}% доли)")
-            if r.get("inside_word"):
+            # Склейка на ударном слоге (событие сетки, R44 hit) стоит внутри слова по замыслу: это не шум ритма.
+            # 12.12.2026, «Lima»: две такие склейки получили «внутри слова» при --check.
+            ev = [e for e in (events or []) if abs(float(e["t"]) - (window_start + t)) <= 0.12]
+            if ev:
+                r["on_event"] = ev[0].get("id")
+            if r.get("inside_word") and not ev:
                 hints.append(f"ритм: склейка внутри слова «{r['inside_word']}»")
             if jump > EYE_JUMP_PCT:
                 hints.append(f"взгляд: яркий центр кадра прыгнул на {jump:.0f}% диагонали")
@@ -147,11 +202,11 @@ def measure(ffmpeg, video, cuts, fps, window_start, beats, words, sheet_dir):
             dl = sa["luma"] - sb["luma"]
             if abs(dl) > LUMA_JUMP:
                 hints.append(f"взгляд/пространство: яркость {'выросла' if dl > 0 else 'упала'} на {abs(dl):.0f} из 255")
-            # листовой ряд: -0.5, -0.25, до, после, +0.25, +0.5
+            # листовой ряд: -0.5, -0.25, до, после, +0.25, +0.5 (до и после — те же кадры, что измерены)
             strip = []
-            for dt in (-0.5, -0.25, -one, one, 0.25, 0.5):
-                p = td / f"s{i}_{dt:+.2f}.png"
-                grab(ffmpeg, video, max(0.0, t + dt), p, size="144x256")
+            for k, at in enumerate((t - 0.5, t - 0.25, before, after, t + 0.25, t + 0.5)):
+                p = td / f"s{i}_{k}.png"
+                grab(ffmpeg, video, max(0.0, at), p, size="144x256")
                 strip.append(Image.open(p).convert("RGB"))
             row = Image.new("RGB", (144 * 6 + 5 * 4, 256), (0, 0, 0))
             for k, im in enumerate(strip):
@@ -280,10 +335,12 @@ def main():
     if not cuts:
         lib.fail("склеек не найдено (внутри ролика, не у самых краёв)")
 
-    beats, words, ws = [], [], args.window_start
+    beats, words, ws, grid, events = [], [], args.window_start, None, []
     grid_path = pdir / "clip-memory" / "song" / "grid.json"
     if grid_path.exists():
         grid = lib.read_json(grid_path)
+        events = [e for e in (grid.get("events") or [])
+                  if isinstance(e, dict) and isinstance(e.get("t"), (int, float))]
         beats = grid.get("beats") or []
         if ws is None:
             try:
@@ -298,8 +355,11 @@ def main():
                  for x in (wj.get("words") if isinstance(wj, dict) else wj) or []
                  if x.get("start") is not None and x.get("end") is not None]
     ws = ws or 0.0
+    unfound = []
+    if args.auto:
+        unfound = [p for p in planned_cuts(pdir, ws, dur, grid) if not any(abs(p - c) <= 0.3 for c in cuts)]
 
-    measured = measure(ffmpeg, video, cuts, fps, ws, beats, words, pdir / "output" / "cuts")
+    measured = measure(ffmpeg, video, cuts, fps, ws, beats, words, pdir / "output" / "cuts", events)
     tpl = template(pdir, video, measured, ws, args.top)
     out = pdir / "clip-memory" / "reports" / "cuts-review.json"
     if out.exists():
@@ -319,6 +379,10 @@ def main():
         for h in c["hints"]:
             print(f"        · {h}")
     print(f"  лист кадров        : {pdir / 'output' / 'cuts' / 'cuts-sheet.jpg'} (−0,5 −0,25 до | после +0,25 +0,5 с)")
+    if unfound:
+        print(f"  ВНИМАНИЕ: по шот-листу склейки ещё на {', '.join(f'{p:.2f}' for p in unfound)} с, а --auto "
+              f"(порог {args.thr:g}) их не нашёл: мягкая склейка при близкой яркости. В разборе их нет. Если они в "
+              f"монтаже есть — подай все склейки списком --cuts или понизь --thr.")
     lib.ok(f"шаблон разбора записан: {out}. Заполнить глазом по листу и пройти `--check`.")
     return 0
 

@@ -20,7 +20,7 @@ tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Skill", "PowerShell"]
 - `${CLAUDE_PLUGIN_ROOT}/shared/cinema/09-frame-craft.md` — раздел 1: из чего собирается киношный промпт
 - `${CLAUDE_PLUGIN_ROOT}/shared/cinema/10-physics-in-motion.md` — как писать движение, чтобы у него была физика (motion сцен)
 - `${CLAUDE_PLUGIN_ROOT}/shared/cinema/11-two-people-closeness.md` — если в кадре двое: поза, касание, вес
-- `${CLAUDE_PLUGIN_ROOT}/shared/motion-refs/` — если движение сцены есть на полке, слова для motion
+- полка движений (`config/paths.json → motion_refs`, у нас `C:\ClipMaker\projects\_motion-refs\`) — если движение сцены есть на полке, слова для motion
   берутся из её карточки («Слова для промпта»), а «Чего не бывает» — в запреты сцены
 
 **Твоя планка — промпт-инженер, который думает как оператор.** Отличает профессионала: порядок

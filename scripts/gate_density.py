@@ -107,6 +107,11 @@ def _setups(mem, project):
             names |= {k for k in anchors.keys() if not str(k).startswith("_")}
         elif isinstance(anchors, list):
             names |= {a.get("id") or a.get("name") for a in anchors if isinstance(a, dict)}
+            # R39: состояние якоря со своей картинкой (states[].ref) — тот же предмет, а не новая
+            # установка. Иначе «ваза целая» и «ваза разбита» засчитались бы как два места.
+            names -= {st.get("ref") for a in anchors if isinstance(a, dict)
+                      for st in (a.get("states") or []) if isinstance(st, dict)
+                      and st.get("ref") and st.get("ref") != (a.get("id") or a.get("name"))}
     return {n for n in names if n}
 
 

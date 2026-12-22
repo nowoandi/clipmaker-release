@@ -5,6 +5,11 @@
 # живёт картинка или один кадр стоит всю песню.
 #
 #   python gate_assembly.py --video final.mp4 --audio song.mp3 [--sheet] [--tolerance 1.0]
+#                           [--window 82.9-98.18 | --project <клип>]
+#
+# --window / --project — монтаж hook'а: длительность сверяется не с треком, а с окном
+# (--project берёт окно из clip-memory/song/grid.json → hook). 12.12.2026, «Lima»:
+# окна не было, и в --audio пришлось подать сам ролик — проверка сверила файл сам с собой.
 #
 # Выход: 0 — сборка сходится; 2 — брак.
 import argparse
@@ -59,6 +64,8 @@ def main():
     ap.add_argument("--tolerance", type=float, default=None)
     ap.add_argument("--sheet", action="store_true", help="нарезать контрольный лист 20 кадров")
     ap.add_argument("--expect", default="1080x1920", help="ожидаемое разрешение, ШxВ")
+    ap.add_argument("--window", default=None, help="окно трека hook'а «начало-конец», секунды")
+    ap.add_argument("--project", default=None, help="папка клипа: окно hook из song/grid.json")
     args = ap.parse_args()
 
     cfg = lib.load_config()
@@ -74,12 +81,31 @@ def main():
     adur, _, _ = probe(ffmpeg, audio)
     if vdur is None or adur is None:
         lib.fail("не удалось прочитать длительность (ffmpeg -i).")
+    window = None
+    if args.window:
+        try:
+            a, b = (float(x) for x in args.window.replace(",", ".").split("-"))
+        except ValueError:
+            lib.fail(f"--window «{args.window}»: нужно «начало-конец» в секундах трека, например 82.9-98.18")
+        window = {"start": a, "end": b}
+    elif args.project:
+        grid_path = Path(args.project) / "clip-memory" / "song" / "grid.json"
+        if grid_path.exists():
+            try:
+                window = lib.hook_window(lib.read_json(grid_path))
+            except ValueError as e:
+                lib.fail(f"окно hook в {grid_path} не читается: {e}")
+    if window:
+        if not (0 <= window["start"] < window["end"] <= adur + tol):
+            lib.fail(f"окно {window['start']:g}–{window['end']:g} с не лежит внутри трека {adur:.2f} с")
+        adur = round(window["end"] - window["start"], 3)
 
     print(f"── СБОРКА · {video.name} " + "─" * 20)
     shape = f" · {vres[0]}x{vres[1]}" if vres else ""
     rate = f" · {vfps:g} fps" if vfps else ""
     print(f"  видео : {vdur:8.2f} с{shape}{rate}")
-    print(f"  трек  : {adur:8.2f} с · {audio.name}")
+    print(f"  трек  : {adur:8.2f} с · {audio.name}"
+          + (f", окно hook {window['start']:g}–{window['end']:g}" if window else ""))
     diff = abs(vdur - adur)
     print(f"  дельта: {diff:8.2f} с (допуск {tol})")
 

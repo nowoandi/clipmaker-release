@@ -56,5 +56,5 @@ Evaluation.
 
 - `05-ai-video-craft.md` → «Где AI ломается предсказуемо» (общий список), эта таблица — причины.
 - `10-physics-in-motion.md` → правила и рецепты, это — почему они такие.
-- `shared/motion-refs/` → эталоны и карточки брака.
+- полка движений (`paths.json → motion_refs`) → эталоны и карточки брака.
 - `skills/clip-guardian/SKILL.md` → коды дефектов и формат находки.
