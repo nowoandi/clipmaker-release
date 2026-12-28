@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<!-- ad_plate.html — плашки рекламного ролика кодом (ad_plate.py). Кадр задаёт только renderFrame(i): никаких CSS-таймеров
+     и анимаций, поэтому два прогона дают одни и те же кадры. Фон прозрачный: кадры ложатся на ролик с альфой, без хромакея
+     (зелёный фон оставляет кайму на скруглённых краях — разбор статьи на Хабре 22.12.2026). Шрифт — только свой файл. -->
+<html><head><meta charset="utf-8"><script src="/cfg.js"></script>
+<style>
+@font-face{font-family:PlateBold;src:url(/font/bold.ttf)}
+@font-face{font-family:PlateReg;src:url(/font/regular.ttf)}
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+#stage{position:absolute;left:0;top:0;overflow:hidden}
+.plate{position:absolute;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*14px);opacity:0}
+.cap{font-family:PlateBold;color:#fff;background:rgba(17,17,17,.78);border-radius:999px;padding:calc(var(--u)*14px) calc(var(--u)*30px);
+     font-size:calc(var(--u)*46px);line-height:1.15;white-space:nowrap;max-width:100%;box-sizing:border-box}
+.card{background:rgba(17,17,17,.82);border-radius:calc(var(--u)*34px);padding:calc(var(--u)*26px) calc(var(--u)*40px);
+      display:flex;flex-direction:column;align-items:center;gap:calc(var(--u)*10px);max-width:100%;box-sizing:border-box}
+.badge{font-family:PlateBold;background:var(--accent);color:#fff;border-radius:999px;padding:calc(var(--u)*8px) calc(var(--u)*26px);
+       font-size:calc(var(--u)*52px);white-space:nowrap}
+.was{position:relative;font-family:PlateReg;color:#d8d8d8;font-size:calc(var(--u)*50px);white-space:nowrap}
+.was i{position:absolute;left:0;top:52%;height:calc(var(--u)*6px);background:var(--accent);width:0;border-radius:3px}
+.now{font-family:PlateBold;color:#fff;font-size:calc(var(--u)*96px);line-height:1;white-space:nowrap}
+.small{font-family:PlateReg;color:#eee;font-size:calc(var(--u)*36px);white-space:nowrap}
+.stars{position:relative;height:calc(var(--u)*76px);width:calc(var(--u)*400px)}
+.stars svg{position:absolute;left:0;top:0;height:100%;width:calc(var(--u)*400px)}
+.stars .fg{position:absolute;left:0;top:0;height:100%;overflow:hidden}
+.score{font-family:PlateBold;color:#fff;font-size:calc(var(--u)*72px);white-space:nowrap}
+.cta-line{font-family:PlateBold;color:#fff;font-size:calc(var(--u)*54px);text-shadow:0 2px 10px rgba(0,0,0,.6);white-space:nowrap}
+.cta-line span{display:inline-block;opacity:0}
+.button{font-family:PlateBold;background:var(--accent);color:#fff;border-radius:999px;padding:calc(var(--u)*18px) calc(var(--u)*48px);
+        font-size:calc(var(--u)*50px);white-space:nowrap}
+.logo{display:block;max-width:calc(var(--u)*420px);max-height:calc(var(--u)*220px)}
+.title{font-family:PlateBold;color:#fff;font-size:calc(var(--u)*62px);text-shadow:0 2px 12px rgba(0,0,0,.65);text-align:center}
+</style></head><body><div id="stage"></div>
+<script>
+const C = window.CFG, S = document.getElementById('stage');
+S.style.width = C.w + 'px'; S.style.height = C.h + 'px';
+document.documentElement.style.setProperty('--u', C.w / 1080);
+document.documentElement.style.setProperty('--accent', C.accent);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => 1 - Math.pow(1 - clamp(x), 3);
+const back = x => { x = clamp(x); const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const money = v => new Intl.NumberFormat(C.locale, {style: 'currency', currency: C.currency || 'EUR',
+  minimumFractionDigits: C.decimals, maximumFractionDigits: C.decimals}).format(v);
+const num = (v, d) => new Intl.NumberFormat(C.locale, {minimumFractionDigits: d, maximumFractionDigits: d}).format(v);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const safe = {top: C.safe.top * C.h, bottom: C.h - C.safe.bottom * C.h, left: C.safe.side * C.w, right: C.w - C.safe.side * C.w};
+
+const plates = C.plates.map(p => {
+  const box = el('div', 'plate'); box.dataset.kind = p.kind;
+  box.style.left = safe.left + 'px'; box.style.right = (C.w - safe.right) + 'px';
+  const parts = {};
+  if (p.kind === 'benefits') {
+    parts.items = p.texts.map(t => box.appendChild(el('div', 'cap', t)));
+  } else if (p.kind === 'price') {
+    const card = box.appendChild(el('div', 'card'));
+    parts.badge = card.appendChild(el('div', 'badge', p.headline));
+    parts.was = card.appendChild(el('div', 'was', money(p.was)));
+    parts.strike = parts.was.appendChild(el('i'));
+    parts.now = card.appendChild(el('div', 'now', money(p.now)));
+    if (p.code_line) parts.code = card.appendChild(el('div', 'small', p.code_line));
+  } else if (p.kind === 'rating') {
+    const card = box.appendChild(el('div', 'card'));
+    const stars = card.appendChild(el('div', 'stars'));
+    // Звёзды — векторные: в шрифте знака ★ может не быть (у Segoe UI его нет), а квадрат вместо звезды — брак.
+    const star = 'M40 3l10.9 22.1 24.4 3.5-17.6 17.2 4.2 24.3L40 58.6 18.1 70.1l4.2-24.3L4.7 28.6l24.4-3.5z';
+    const svg = fill => `<svg viewBox="0 0 400 76" xmlns="http://www.w3.org/2000/svg">` +
+      [0, 1, 2, 3, 4].map(k => `<path transform="translate(${k * 80} 1)" d="${star}" fill="${fill}"/>`).join('') + '</svg>';
+    stars.innerHTML = svg('rgba(255,255,255,.28)');
+    parts.fg = stars.appendChild(el('div', 'fg'));
+    parts.fg.dataset.clip = '1';   // обрезка нарочно: так рисуется неполная звезда
+    parts.fg.innerHTML = svg('#ffc53d');
+    parts.stars = stars;
+    parts.score = card.appendChild(el('div', 'score', num(p.value, p.value_digits)));
+    card.appendChild(el('div', 'small', p.count_line));
+  } else if (p.kind === 'cta') {
+    const line = box.appendChild(el('div', 'cta-line'));
+    parts.words = p.text.split(/\s+/).map((w, i) => { const s = line.appendChild(el('span', null, w)); if (i) line.insertBefore(document.createTextNode(' '), s); return s; });
+    if (p.button) parts.button = box.appendChild(el('div', 'button', p.button));
+  } else if (p.kind === 'title') {
+    box.appendChild(el('div', 'title', p.text));
+  } else if (p.kind === 'logo') {
+    const img = box.appendChild(el('img', 'logo')); img.src = p.src; parts.img = img;
+  }
+  S.appendChild(box);
+  return {p, box, parts};
+});
+
+function place(o) {
+  const h = o.box.offsetHeight;
+  const y = o.p.pos === 'top' ? safe.top : o.p.pos === 'center' ? (C.h - h) / 2 : safe.bottom - h;
+  o.box.style.top = y + 'px';
+}
+
+function render(t) {
+  for (const o of plates) {
+    const {p, box, parts} = o;
+    const a = t - p.start, left = p.end - t;
+    if (a < 0 || left <= 0) { box.style.opacity = 0; continue; }
+    const vis = Math.min(ease(a / 0.3), ease(left / 0.3));
+    box.style.opacity = vis;
+    box.style.transform = `translateY(${(1 - ease(a / 0.35)) * C.h * 0.03 * (p.pos === 'top' ? -1 : 1)}px)`;
+    if (p.kind === 'benefits') {
+      parts.items.forEach((e, i) => { const k = ease((a - 0.25 - i * 0.5) / 0.25); e.style.opacity = k; e.style.transform = `scale(${0.85 + 0.15 * k})`; });
+    } else if (p.kind === 'price') {
+      // Сначала зачёркивается старая цена, потом появляется новая и добегает счётчиком (схема 4).
+      const s = ease((a - 0.4) / 0.4);
+      parts.strike.style.width = (100 * s) + '%';
+      const n = ease((a - 0.85) / 0.6);
+      parts.now.style.opacity = clamp((a - 0.85) / 0.15);
+      parts.now.textContent = money(a >= 1.45 ? p.now : p.was + (p.now - p.was) * n);
+      const b = back((a - 0.85) / 0.35);
+      parts.badge.style.transform = `scale(${a < 0.85 ? 0 : b})`;
+      if (parts.code) parts.code.style.opacity = clamp((a - 1.5) / 0.3);
+    } else if (p.kind === 'rating') {
+      // Звёзды доезжают до значения, последняя остаётся неполной: 4,8 — это не пять звёзд (схема 7).
+      const k = a >= 1.0 ? 1 : ease((a - 0.2) / 0.8);
+      const v = p.value * k;
+      parts.fg.style.width = (parts.stars.offsetWidth * v / 5) + 'px';
+      parts.score.textContent = num(a >= 1.0 ? p.value : v, p.value_digits);
+    } else if (p.kind === 'cta') {
+      parts.words.forEach((w, i) => { const k = ease((a - 0.1 - i * 0.1) / 0.25); w.style.opacity = k; w.style.transform = `translateY(${(1 - k) * 18}px)`; });
+      if (parts.button) {
+        const st = 0.2 + parts.words.length * 0.1;
+        parts.button.style.transform = `scale(${a < st ? 0 : back((a - st) / 0.35)})`;
+      }
+    }
+    place(o);
+  }
+}
+
+window.renderFrame = i => { render(i / C.fps); return true; };
+
+// Проверка вёрстки в кадре полного вида: плашка внутри безопасных полей, текст не обрезан, плашки не наезжают.
+window.layoutProblems = i => {
+  render(i / C.fps);
+  const out = [], boxes = [];
+  for (const o of plates) {
+    if (parseFloat(o.box.style.opacity) <= 0.01) continue;
+    const r = o.box.getBoundingClientRect();
+    const tag = `${o.p.kind} ${o.p.start}–${o.p.end} с`;
+    if (r.top < safe.top - 1 || r.bottom > safe.bottom + 1)
+      out.push(`${tag}: выходит за безопасные поля по высоте (${Math.round(r.top)}–${Math.round(r.bottom)} при ${Math.round(safe.top)}–${Math.round(safe.bottom)})`);
+    o.box.querySelectorAll('*').forEach(e => {
+      // Рамка элемента может уместиться, а текст — вылезти из неё (max-width держит рамку, nowrap тянет текст):
+      // поэтому меряется и ширина содержимого, и сам текст, а не только рамка.
+      if (e.closest('[data-clip]') || e.tagName === 'I') return;   // украшения: обрезка и линия зачёркивания
+      if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth)
+        out.push(`${tag}: текст «${(e.textContent || '').slice(0, 40)}» не помещается в плашку (${e.scrollWidth} при ${e.clientWidth} px)`);
+      const rg = document.createRange(); rg.selectNodeContents(e);
+      const tr = rg.getBoundingClientRect();
+      if (tr.width && (tr.left < safe.left - 1 || tr.right > safe.right + 1))
+        out.push(`${tag}: текст «${(e.textContent || '').slice(0, 40)}» выходит за поля кадра`);
+      const q = e.getBoundingClientRect();
+      if (q.width && (q.left < safe.left - 1 || q.right > safe.right + 1))
+        out.push(`${tag}: «${(e.textContent || '').slice(0, 30)}» шире кадра с полями (${Math.round(q.left)}–${Math.round(q.right)} при ${Math.round(safe.left)}–${Math.round(safe.right)})`);
+    });
+    for (const b of boxes)
+      if (r.top < b.r.bottom && b.r.top < r.bottom) out.push(`${tag}: наезжает на ${b.tag}`);
+    boxes.push({r, tag});
+  }
+  return out;
+};
+
+(async () => {
+  try {
+    await document.fonts.load(`40px PlateBold`, C.sample);
+    await document.fonts.load(`40px PlateReg`, C.sample);
+    const ok = document.fonts.check(`40px PlateBold`, C.sample) && document.fonts.check(`40px PlateReg`, C.sample);
+    window.problem = ok ? null : {font: 'шрифт плашек не загрузился'};
+  } catch (e) { window.problem = {font: String(e)}; }
+  await Promise.all([...document.images].map(i => i.decode().catch(() => { window.problem = {logo: i.src}; })));
+  render(0);
+  window.ready = true;
+})();
+</script></body></html>

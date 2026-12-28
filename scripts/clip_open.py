@@ -32,8 +32,8 @@ def find_projects(cfg, extra_roots=()):
     roots = [Path(r) for r in (cfg.get("project_roots") or [])]
     roots += [Path(r) for r in extra_roots if r]
     # Папки инструментов не проекты, даже если внутри лежит project*.json:
-    # в pipeline-v3 живут генераторы и примеры, у моста — своя кухня.
-    tools = {str(Path(cfg[k]).resolve()).lower() for k in ("pipeline", "grok_bridge") if cfg.get(k)}
+    # в pipeline живут генераторы и примеры, у моста — своя кухня.
+    tools = {str(Path(cfg[k]).resolve()).lower() for k in ("pipeline", "pipeline_old", "grok_bridge") if cfg.get(k)}
     found, seen = [], set()
     for root in roots:
         if not root.exists():

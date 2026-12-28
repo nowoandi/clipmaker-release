@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clip_lib as lib
 import clip_ledger
 
-KIE_RECORD_URL = "https://api.kie.ai/api/v1/jobs/recordInfo"   # тот же адрес, что у pollTask в pipeline-v3/lib.js
+KIE_RECORD_URL = "https://api.kie.ai/api/v1/jobs/recordInfo"   # тот же адрес, что у pollTask в pipeline/lib.js
 WATCH_HOURS = 48
 
 
@@ -71,7 +71,7 @@ def state(cfg, task_id):
     """(состояние, data ответа Kie, ошибка). Состояния Kie: waiting, queuing, generating, success, fail."""
     key = clip_ledger.kie_key(cfg)
     if not key:
-        return None, {}, "KIE_API_KEY не найден (проверь .env рядом с pipeline)"
+        return None, {}, "KIE_API_KEY не найден (python scripts/setup.py покажет, куда его вписать)"
     req = urllib.request.Request(KIE_RECORD_URL + "?taskId=" + urllib.parse.quote(str(task_id)),
                                  headers={"Authorization": "Bearer " + key})
     try:

@@ -38,6 +38,7 @@
   "motion_cost.py": "смета движения: её считает директор картины",
   "motion_prices.py": "таблица цен для сметы и предполёта",
   "preset_build.py": "сборка промпта движения (R34): clip-prompt-writer, clip-shoot",
+  "setup.py": "первая настройка машины: личные пути и место для ключа Kie",
   "subtitles.py": "включается платформой: строка «субтитры» в сводке проекта",
   "suno_pack.py": "шаг Suno-ветки: упаковка"
  },
@@ -82,6 +83,17 @@
    "run": ["команда /clip-film (за ней clip_film.py grid)"],
    "script": "clip_film.py",
    "doc": "skills/clip-film/SKILL.md"
+  },
+  {
+   "id": "ad-plate",
+   "title": "Плашки рекламного ролика кодом",
+   "stages": ["assemble"],
+   "kinds": ["ad"],
+   "when": "Рекламный ролик собран, и в кадре нужны цена «было / стало», оценка, выгоды, слоган, призыв, название или логотип: числа и буквы точные, правка — перерендер за секунды, без кредитов.",
+   "skip": "Площадка запрещает цену или призыв в ролике; в паспорте нет нужного блока (цены, оценки, offer).",
+   "run": ["python \"{scripts}/ad_plate.py\" --project \"{project}\""],
+   "script": "ad_plate.py",
+   "doc": "shared/ads/06-scene-schemes.md"
   },
   {
    "id": "study-reel",

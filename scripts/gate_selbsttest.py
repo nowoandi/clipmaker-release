@@ -494,6 +494,48 @@ GOOD4 = lambda: [ad_shot(1, "intro", 2, "WS", "static", vis=False), ad_shot(2, "
                  ad_shot(3, "main", 2.5, "CU", "tracking"), ad_shot(4, "outro", 1.5, "MCU", "static")]
 
 
+def plate_checks():
+    """Плашки кодом (ad_plate.py, 22.12.2026): слова и числа только из паспорта. Без Chrome — сборка плашек."""
+    import ad_plate
+    res = []
+
+    def rec(desc, ok, detail=""):
+        res.append((desc, bool(ok), detail))
+
+    passport = {"name": "Кружка", "offer": {"benefit": "Не протекает; 12 часов", "cta": "Закажите сегодня"},
+                "price": {"was": 49.9, "now": 39.9, "currency": "EUR", "code": "WINTER10", "deadline": "2099-01-31", "source": "тест"},
+                "rating": {"value": 4.8, "count": 1234, "platform": "Ozon", "source": "https://x", "date": "2026-12-20"}}
+    probs = []
+    pl = ad_plate.build_plates({"plates": [{"kind": "price", "start": 4, "end": 7.4},
+                                           {"kind": "rating", "start": 4, "end": 7.4},
+                                           {"kind": "benefits", "start": 1, "end": 3}]}, passport, "ru", probs)
+    price = next((p for p in pl if p["kind"] == "price"), {})
+    rec("плашка цены: числа из паспорта, процент вниз (49,90 → 39,90 = −20 %), код и срок в строке",
+        not probs and price.get("now") == 39.9 and price.get("percent") == 20 and "WINTER10" in price.get("code_line", "")
+        and "31.01.2099" in price.get("code_line", ""), str(probs) + str(price))
+    rating = next((p for p in pl if p["kind"] == "rating"), {})
+    rec("плашка оценки: 4,8 с одной цифрой после запятой, «1234 отзыва»",
+        rating.get("value_digits") == 1 and rating.get("count_forms") == "отзыва", str(rating))
+    probs = []
+    ad_plate.build_plates({"plates": [{"kind": "cta", "start": 8, "end": 9, "text": "Свой текст"}]}, passport, "ru", probs)
+    rec("плашка со своим текстом — отказ: текст только из паспорта", any("не принимаются" in p for p in probs), str(probs))
+    probs = []
+    ad_plate.build_plates({"plates": [{"kind": "price", "start": 4, "end": 5}]}, passport, "ru", probs)
+    rec("плашка короче 1,5 с — отказ", any("1.5" in p for p in probs), str(probs))
+    probs = []
+    old = dict(passport, price=dict(passport["price"], deadline="2020-01-01"))
+    ad_plate.build_plates({"plates": [{"kind": "price", "start": 4, "end": 7}]}, old, "ru", probs)
+    rec("плашка цены с прошедшим сроком акции — отказ, как у gate_product", any("прошёл" in p for p in probs), str(probs))
+    probs = []
+    many = dict(passport, offer=dict(passport["offer"], benefit="a; b; c; d; e"))
+    ad_plate.build_plates({"plates": [{"kind": "benefits", "start": 1, "end": 3}]}, many, "ru", probs)
+    rec("пять выгод — отказ: больше четырёх не прочтут", any("больше 4" in p for p in probs), str(probs))
+    rec("падежи числа отзывов: 1 отзыв, 3 отзыва, 11 отзывов, 21 отзыв",
+        [ad_plate.plural(n, ad_plate.LABELS["ru"]["reviews"], "ru") for n in (1, 3, 11, 21)]
+        == ["отзыв", "отзыва", "отзывов", "отзыв"])
+    return res
+
+
 def ad_checks(ffmpeg):
     """Вернуть список (описание, ok, подробности) по рекламной ветке."""
     res = []
@@ -1147,6 +1189,28 @@ def motion_cost_checks():
     code, out = cli("--model", hw, "--duration", "37", "--scenes", "1", "--takes", "1")
     rec("HappyWan без разрешения — смета не считается", code == 2 and "зависит от разрешения" in out, out)
     code, out = cli("--model", hw, "--duration", "37", "--scenes", "1", "--takes", "1", "--resolution", "720p")
+    # 27.12.2026: общий список моделей. Без конвейера на машине (публичная сборка) сравнивать не с чем.
+    models = mp.kie_models(cfg)
+    if models:
+        prices = cfg["motion_prices"]
+        gaps = [m for m, s in models.items() if m not in prices
+                or not set(prices[m].get("by_resolution") or {}) <= set(s["resolutions"])
+                or (s.get("duration") and s["duration"]["max"] != prices[m]["max_sec"])]
+        rec("у каждой модели models.json есть цена, её разрешения и длина те же", not gaps, str(gaps))
+        rows = mp.compare(cfg, [8, 8], "frame")
+        paid = [r["credits"] for r in rows if r["credits"] is not None]
+        by = {(r["model"], r["resolution"]): r["credits"] for r in rows}
+        rec("сравнение 2 × 8 с от кадра: дешёвые сверху, Grok 1.5 720p 72 кр., Omni 720p 144, Kling 4.0 Flash 272",
+            paid == sorted(paid) and by.get(("grok-imagine-video-1-5-preview", "720p")) == 72
+            and by.get(("google/gemini-omni-flash-1-2", "720p")) == 144
+            and by.get(("kling-4.0/flash-keyframe-to-video", "720p")) == 272
+            and not any(r["model"].startswith("happywan") for r in rows), str(by))
+        why = {r["model"]: r["why"] for r in mp.compare(cfg, [18], "frame")}
+        rec("сравнение на 18 с: Omni не берёт и сказано почему, Kling 4.0 берёт",
+            "не длиннее 15" in why["google/gemini-omni-flash-1-2"] and not why["kling-4.0/keyframe-to-video"], str(why))
+        c_code, c_out = cli("--compare", "--duration", "8", "--scenes", "2", "--start", "dance")
+        rec("--compare --start dance: на экране только модели танца",
+            c_code == 0 and "motion-control" in c_out and "grok" not in c_out, c_out)
     rec("HappyWan --resolution 720p на экране: 740 кр. и ВНИМАНИЕ про прайс (R23)",
         code == 0 and "740.0" in out and "R23" in out and "· 720p ·" in out, out)
     with tempfile.TemporaryDirectory() as t:
@@ -2174,7 +2238,7 @@ def main():
                     print("      вывод:", out.strip()[:300].replace("\n", " | "))
 
     print("\n── рекламная ветка: скаффолд, гейт товара, рекламный шот-лист, статус, сборка ──")
-    ad_results = ad_checks(ffmpeg)
+    ad_results = ad_checks(ffmpeg) + plate_checks()
     for desc, ok, detail in ad_results:
         errors += not ok
         print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
@@ -2293,6 +2357,14 @@ def main():
         if not ok and detail:
             print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
 
+    print("\n── генераторы, настройки, ключ ──")
+    generator_results = generator_checks()
+    for desc, ok, detail in generator_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-900:].replace("\n", " | "))
+
     print("\n── сверка роликов со сценой: пустая сверка и перерисованный первый кадр ──")
     conformance_results = conformance_checks(ffmpeg)
     for desc, ok, detail in conformance_results:
@@ -2305,7 +2377,7 @@ def main():
              + len(ad_results) + len(hook_results) + len(preflight_results) + len(suno_results)
              + len(motion_results) + len(reality_results) + len(place_results) + len(cuts_results)
              + len(slideshow_results) + len(decisions_results) + len(subtitles_results)
-             + len(platform_results) + len(motion_cost_results) + len(ledger_results)
+             + len(platform_results) + len(motion_cost_results) + len(ledger_results) + len(generator_results)
              + len(order_results) + len(remake_results) + len(light_fx_results)
              + len(shelf_results) + len(youtube_results) + len(capabilities_results)
              + len(codex_results)
@@ -2501,6 +2573,42 @@ def codex_checks():
         res.append(("clip_owner: взят с причиной — виден владелец; release — клип свободен",
                     (code, code2, code3) == (0, 0, 0) and "ведёт Codex" in out2 and "слово Админа" in out2 and "свободен" in out4,
                     out + out2 + out4))
+    return res
+
+
+def generator_checks():
+    """Генераторы внутри плагина (28.12.2026): свои тесты; путь, личные настройки и ключ у Python и у Node одинаковы."""
+    import os
+    res = []
+    pipe = HERE.parent / "pipeline"
+    tests = ["test-settings.js", "test-gate-marker.js", "test-motion-prompt.js"]
+    if Path(lib.load_config()["ffmpeg"]).exists():
+        tests += ["test-models.js", "test-happywan.js", "test-video-parallel.js"]
+    for t in tests:
+        r = subprocess.run(["node", str(pipe / t)], capture_output=True, encoding="utf-8", errors="replace")
+        res.append((f"генераторы: {t}", r.returncode == 0, (r.stdout or "")[-900:] + (r.stderr or "")))
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {k: v for k, v in os.environ.items() if k not in ("CLIPMAKER_CONFIG", "KIE_API_KEY")}
+        env["LOCALAPPDATA"] = tmp
+        projects = Path(tmp) / "мои клипы"
+
+        def py(*args, **extra):
+            return subprocess.run([PY, *map(str, args)], capture_output=True, encoding="utf-8", errors="replace",
+                                  env={**env, "PYTHONUTF8": "1", **extra})
+        r = py(HERE / "setup.py", "--projects", projects)
+        mine = lib.read_json(Path(tmp) / "ClipMaker" / "config.json")
+        res.append(("setup.py: папка проектов заведена, в личных настройках только свои поля",
+                    r.returncode == 0 and projects.is_dir() and sorted(mine) == ["new_project_root", "project_roots"],
+                    r.stdout + r.stderr))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import clip_lib as l, clip_ledger as c; g = l.load_config(); "
+                "g['kie_env_file'] = ''; print(g['new_project_root']); print(g['pipeline']); print(c.kie_key(g))")
+        (Path(tmp) / "ClipMaker" / ".env").write_text("KIE_API_KEY=from-home\n", encoding="utf-8")
+        r = py("-c", code, HERE, KIE_API_KEY="from-env")
+        res.append(("настройки: личные поверх плагина, генераторы — папка этой копии, ключ — личный .env раньше переменной",
+                    r.stdout.split("\n")[:3] == [str(projects.resolve()), str(pipe), "from-home"], r.stdout + r.stderr))
+        (Path(tmp) / "ClipMaker" / ".env").unlink()
+        r = py("-c", code, HERE, KIE_API_KEY="from-env")
+        res.append(("ключ: без файлов — переменная KIE_API_KEY", r.stdout.split("\n")[2:3] == ["from-env"], r.stdout + r.stderr))
     return res
 
 
@@ -3181,8 +3289,10 @@ def light_fx_checks():
         root = Path(tmp)
         (root / "o.mp4").write_bytes(b"x" * 48)
         (root / "o.light-fx.json").write_text('{"ok": true}', encoding="utf-8")
+        # setup_io как в main() light_fx: без него в канале cp1252 кириллица уходит кодами \uXXXX, и тест падал
+        # не из-за сторожа, а из-за окружения (25.12.2026, без PYTHONUTF8).
         code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import light_fx as fx; "
-                "fx.abort_stalled('кадр 3 из 9: кодер', 130.0, {'out': Path(sys.argv[2]) / 'o.mp4'})")
+                "fx.lib.setup_io(); fx.abort_stalled('кадр 3 из 9: кодер', 130.0, {'out': Path(sys.argv[2]) / 'o.mp4'})")
         r = subprocess.run([PY, "-c", code, str(HERE), str(root)], capture_output=True, encoding="utf-8", errors="replace")
         res.append(("свет: вставшая съёмка — стоп с кодом 2, шаг назван, обрывок ролика и старый паспорт убраны",
                     r.returncode == 2 and "кадр 3 из 9: кодер" in (r.stderr or "") and not (root / "o.mp4").exists()

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clip_ledger
 import clip_lib as lib
 
 def main():
@@ -28,14 +29,24 @@ def main():
     bridge = Path(cfg["grok_bridge"])
     if (bridge / "budget.js").exists():
         print(f"[+] grok-bridge с budget.js: {bridge}")
+    elif cfg.get("default_video_provider", "api") == "api":
+        # С 29.10.2026 снимаем через Kie. До 28.12.2026 отсутствие моста всё равно останавливало каждую команду
+        # на первом шаге, а у тех, кто поставил открытую версию, моста нет вовсе.
+        print("[~] моста Grok нет: съёмка идёт через Kie, мост не нужен")
     else:
         problems.append(f"grok-bridge/budget.js не найден: {bridge}")
 
     pipeline = Path(cfg["pipeline"])
-    if pipeline.exists():
-        print(f"[+] pipeline-v3: {pipeline}")
+    if (pipeline / "video.js").exists():
+        print(f"[+] генераторы: {pipeline}")
     else:
-        problems.append(f"pipeline-v3 не найден: {pipeline}")
+        problems.append(f"генераторы не найдены: {pipeline}")
+
+    # Без ключа бесплатная часть (сценарий, раскадровка, смета) работает, поэтому это не стоп.
+    if clip_ledger.kie_key(cfg):
+        print("[+] ключ Kie найден")
+    else:
+        print("[~] ключа Kie нет: кадры и видео не снять. Куда вписать — python scripts/setup.py")
 
     try:
         out = subprocess.run([str(ffmpeg), "-version"], capture_output=True, text=True, timeout=15)

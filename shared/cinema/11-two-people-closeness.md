@@ -69,7 +69,7 @@ on his shoulder, faces turned up to the stars; a faint chalk heart on the wall a
 rising and falling together with slow breathing. A light breeze moves her hair across his
 shoulder. Nothing else moves.`
 
-## Проверено прогоном: «Am Morgen», утро в постели, 14.10.2026 [подтв., наш прогон]
+## Проверено прогоном: «Romeo», утро в постели, 14.10.2026 [подтв., наш прогон]
 
 Задача Админа: она спит на подушке, на лице играют солнечные зайчики, он смотрит и убирает прядь с
 её лица; близко, тепло, лёгкий намёк на интим «буквально чуть-чуть». Семь стартовых кадров

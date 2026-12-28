@@ -1,8 +1,10 @@
 {
-  "_comment": "ШАБЛОН: условные пути. Свои пропишите в копии этого файла вне плагина и задайте CLIPMAKER_CONFIG на копию. Ставка правил: R05 (длина промпта), R08-R11 (ресурсы), R22 (окружение Windows).",
+  "_comment": "ШАБЛОН: условные пути. Свои значения кладите в %LOCALAPPDATA%\\ClipMaker\\config.json (только нужные поля, заводит scripts/setup.py): обновление плагина их не тронет. Ставка правил: R05 (длина промпта), R08-R11 (ресурсы), R22 (окружение Windows).",
   "ffmpeg": "C:\\Tools\\ffmpeg\\ffmpeg.exe",
   "grok_bridge": "C:\\ClipMaker\\grok-bridge",
-  "pipeline": "C:\\ClipMaker\\pipeline-v3",
+  "_pipeline_comment": "Генераторы кадров, якорей и видео. Пусто — папка pipeline самого плагина. kie_env_file — файл со строкой KIE_API_KEY=…, пусто — %LOCALAPPDATA%\\ClipMaker\\.env. Сам ключ сюда не писать.",
+  "pipeline": "",
+  "kie_env_file": "",
   "review_panel_bat": "C:\\ClipMaker\\grok-bridge\\ПРИЁМКА.bat",
   "_ref_library_comment": "Общая библиотека принятых Админом референсов (герои, животные, места) вне проектов. Админ, 10.11.2026: «подборку референсов … если мы уже их один раз подготовили и они нам нравятся … чтобы мы потом его 10 раз не генерили». Читает и пишет scripts/ref_library.py. Папка без project*.json и clip-memory/, поэтому clip_open.py проектом её не считает.",
   "ref_library": "C:\\ClipMaker\\projects\\_ref-library",
@@ -41,6 +43,7 @@
   "motion_prices": {
     "grok-imagine/image-to-video": {
       "per_sec": 4.5,
+      "resolution": "720p",
       "status": "замер",
       "source": "книга clip_ledger, октябрь 2026: 27 кр. за ролик 6 с и 45 кр. за 10 с, 720p; прайс kie.ai: 480p 2,4, 720p 4,5, 1080p 8 кр./с; 25.11.2026 замер: ролик 6 с = 27 кр. (книга, <проект>); 05.12.2026 страница kie.ai/grok-imagine: цены те же, длина заявлена 6–30 с при 720p (до 15 с при 1080p), до 7 картинок в image_urls — длина больше 10 с нами не проверена (R23), max_sec не менялся",
       "max_sec": 10,
@@ -66,7 +69,7 @@
       "_by_resolution_comment": "22.12.2026: 1080p — замер по журналу заказов Codex 21.12.2026 (клип «Oscar», work/film/*.json): баланс между соседними заказами падал на 64 кр. за ролик 8 с, 31 ролик; кадр nano-banana-2 2K — 6 кр. 720p — замеры 27.11.2026 ниже.",
       "max_sec": 15,
       "status": "замер",
-      "checked": "2026-12-05",
+      "checked": "2026-12-24",
       "url": "https://kie.ai/grok-imagine-video-1.5",
       "source": "страница kie.ai 27.11.2026: 480p 2,4, 720p 4,5, 1080p 8 кр./с; длина 1–15 с; первый и последний кадр, до 4 промежуточных (keyframes). Замер 27.11.2026, hook «Golf»: 10 с = 45 кр., 15 с = 67,5 кр., 6 с = 27 кр.; поля заказа first_frame_url, last_frame_url, keyframes[{url, timestamp_s}]; между промежуточными кадрами модель делает наплыв около 0,5 с, а не жёсткую склейку; лицо и комната на 15 с держатся"
     },
@@ -121,6 +124,186 @@
       "checked": "2026-12-11",
       "url": "https://kie.ai/happywan",
       "source": "kie.ai/happywan, kie.ai/pricing и docs.kie.ai/market/happywan/video.md, прочитаны 10.12.2026: 480P 10, 720P 20, 1080P 40 кр./с. per_sec — цена 480P, она берётся, только когда разрешение не названо; цену своего разрешения (by_resolution) смета и предполёт берут по video.resolution проекта. Длина 2–45 с целым числом; секунды входного видео (edit, extend) платятся по той же цене, картинки-референсы отдельно не тарифицируются; неудачная задача не списывается. Замер 11.12.2026, hook <проект>: 37 с на 480P, режим референсов (3 картинки), звук выключен = 370 кр. ровно (баланс 8966,85 → 8596,85, creditsConsumed 370); задача 36 мин в очереди Kie, результат 480x854, 24 кадра/с. Замер 12.12.2026, hook «Lima»: 16 с на 720P, режим референсов (10 картинок) = 320 кр. ровно (баланс 7224,35 → 6904,35), 751 с вместе с очередью. Цена 1080P нашим прогоном не проверена (R23). Съёмочный шаг pipeline-v3 снимает модель с коммита 6fb5601"
+    },
+    "happywan/video-prime": {
+      "per_sec": 13.6,
+      "by_resolution": {
+        "480p": {
+          "per_sec": 13.6,
+          "status": "страница"
+        },
+        "720p": {
+          "per_sec": 28,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 56,
+          "status": "страница"
+        }
+      },
+      "max_sec": 45,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "google/gemini-omni-flash-1-2": {
+      "per_sec": 4,
+      "by_resolution": {
+        "360p": {
+          "per_sec": 4,
+          "status": "страница"
+        },
+        "720p": {
+          "per_sec": 9,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 10,
+          "status": "страница"
+        }
+      },
+      "max_sec": 15,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.0/flash-keyframe-to-video": {
+      "per_sec": 17,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 17,
+          "status": "страница"
+        }
+      },
+      "max_sec": 20,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.0/flash-reference-to-video": {
+      "per_sec": 17,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 17,
+          "status": "страница"
+        }
+      },
+      "max_sec": 20,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.0/keyframe-to-video": {
+      "per_sec": 28.5,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 28.5,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 42.5,
+          "status": "страница"
+        }
+      },
+      "max_sec": 30,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.0/reference-to-video": {
+      "per_sec": 28.5,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 28.5,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 42.5,
+          "status": "страница"
+        }
+      },
+      "max_sec": 30,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.5-preview/image-to-video": {
+      "per_sec": 11.8,
+      "by_resolution": {
+        "480p": {
+          "per_sec": 11.8,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 44.2,
+          "status": "страница"
+        }
+      },
+      "max_sec": 45,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-4.5-preview/reference-to-video": {
+      "per_sec": 11.8,
+      "by_resolution": {
+        "480p": {
+          "per_sec": 11.8,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 44.2,
+          "status": "страница"
+        }
+      },
+      "max_sec": 45,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
+    },
+    "kling-2.6/motion-control": {
+      "per_sec": 12.6,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 12.6,
+          "status": "замер"
+        },
+        "1080p": {
+          "per_sec": 20.2,
+          "status": "страница"
+        }
+      },
+      "max_sec": 30,
+      "status": "замер",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "книга clip_ledger, <проект>, 720p: 345,24 кр. за 27,4 с и 323,55 кр. за 25,68 с = 12,6 кр./с; платится длина видео движения; 1080p — прайс kie.ai 27.12.2026"
+    },
+    "kling-3.0/motion-control": {
+      "per_sec": 22.7,
+      "by_resolution": {
+        "720p": {
+          "per_sec": 22.7,
+          "status": "страница"
+        },
+        "1080p": {
+          "per_sec": 30.2,
+          "status": "страница"
+        }
+      },
+      "max_sec": 30,
+      "status": "страница",
+      "checked": "2026-12-27",
+      "url": "https://kie.ai/pricing",
+      "source": "прайс kie.ai/pricing, прочитан 27.12.2026; нашим прогоном не проверена"
     }
   },
   "_price_check_comment": "Админ 27.11.2026: «при начале какого-то проекта исследования опять делать, как изменились цены … какое количество секунд можно снимать». price_ttl_days — сколько дней сверка цены считается свежей. used_share_min — какая доля оплаченных секунд обязана идти в монтаж: смета «Golf» 22.11.2026 была 71 ролик по 6 с при планах в 2,3 с, в монтаж шло 44%, и клип стоил 3719 кр. вместо ~1000.",

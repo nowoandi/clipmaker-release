@@ -80,7 +80,7 @@ def upload_ref(cfg, path, name):
     """Залить картинку в Kie (бесплатно) и вернуть публичный URL. Ключ не печатается."""
     key = clip_ledger.kie_key(cfg)
     if not key:
-        lib.fail("нет KIE_API_KEY: референс не залить. Дай https-ссылку вместо пути или поправь .env рядом с pipeline.")
+        lib.fail("нет KIE_API_KEY: референс не залить. Дай https-ссылку вместо пути или впиши ключ (python scripts/setup.py покажет куда).")
     raw = Path(path).read_bytes()
     if len(raw) > 10 * 1024 * 1024:
         lib.fail(f"{path}: больше 10 МБ, это предел простой заливки Kie. Сожми картинку.")
@@ -298,7 +298,7 @@ def cmd_estimate(args):
     durs = [lib.scene_seconds(by_id[i], video) for i in ids]
     mixed = len(set(durs)) > 1
     try:
-        est = motion_cost.estimate_scenes(cfg, model, durs, args.takes)
+        est = motion_cost.estimate_scenes(cfg, model, durs, args.takes, video.get("resolution"))
     except motion_prices.NoPrice as e:
         lib.fail(str(e))
     dur = durs[0] if not mixed else None       # одна длительность на все снимаемые сцены партии, иначе None
@@ -329,6 +329,7 @@ def cmd_estimate(args):
     if est["price_status"] != "замер":
         print("  ВНИМАНИЕ: цена с прайса, нашим прогоном не проверена (R23)")
     print("─" * 46)
+    motion_prices.print_compare(cfg, durs, video.get("start"), model, video.get("resolution"))
     if not args.approve:
         print("Это только расчёт: budget.json не записан, предполёт без него партию не пустит.")
         print("Админ говорит «да» — тогда: python clip_order.py estimate --project ... --approve \"его слова\"")
@@ -413,7 +414,7 @@ def _clip_files(pdir, cfg, project, only):
     """Ролики проекта; ролики старого video.js из out/<project>/clips pipeline подбираются в clips/ проекта."""
     clips = pdir / "clips"
     clips.mkdir(exist_ok=True)
-    legacy = Path(str(cfg.get("pipeline") or "")) / "out" / str(project.get("project")) / "clips"
+    legacy = Path(str(cfg.get("pipeline_old") or cfg.get("pipeline") or "")) / "out" / str(project.get("project")) / "clips"
     copied = []
     if legacy.is_dir():
         for p in legacy.glob("S*.mp4"):

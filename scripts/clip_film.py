@@ -661,6 +661,9 @@ def cmd_estimate(args):
                  f"--ceiling N вместе с «да» Админа на эту сумму")
     bal, err = clip_ledger.kie_balance(cfg)
     print(f"  баланс Kie: " + (f"{bal} кр." if bal is not None else f"нет данных ({err})"))
+    motion_prices.print_compare(cfg, [lib.scene_seconds(s, video) for s in project.get("scenes", [])
+                                      if s.get("enabled") is not False],
+                                video.get("start"), video["model"], video["resolution"])
     if not args.approve:
         print("Только расчёт: budget.json не записан. «Да» Админа → estimate --approve \"его слова\"")
         return 0

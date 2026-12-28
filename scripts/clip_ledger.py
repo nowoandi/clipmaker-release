@@ -33,8 +33,6 @@ KIE_CREDIT_URL = "https://api.kie.ai/api/v1/chat/credit"
 # Этапы книги, на которых платится видео Kie. Зеркало KIE_VIDEO_STAGES в gate_preflight.py:
 # правим обе или ни одной.
 KIE_VIDEO_STAGES = {"shoot", "video", "motion", "video_kie"}
-ENV_CANDIDATES = []  # ключ ищется в .env рядом с pipeline или в kie_env_file из config
-
 def ledger_path():
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipMaker"
     base.mkdir(parents=True, exist_ok=True)
@@ -60,15 +58,13 @@ def load_events():
     return out
 
 def kie_key(cfg):
-    """Ключ читается, но НИКОГДА не печатается — ни в лог, ни в отчёт."""
-    paths = list(ENV_CANDIDATES)
-    pipeline = cfg.get("pipeline")
-    if pipeline:
-        paths.insert(0, str(Path(pipeline) / ".env"))
-    env_override = cfg.get("kie_env_file")
-    if env_override:
-        paths.insert(0, env_override)
-    for p in paths:
+    """Ключ читается, но НИКОГДА не печатается — ни в лог, ни в отчёт.
+
+    Порядок тот же, что kieKey() в pipeline/settings.js. Рядом с генераторами ключ не ищется: они в плагине,
+    а папка плагина уходит в git и в открытую сборку."""
+    for p in [cfg.get("kie_env_file"), str(lib.user_dir() / ".env")]:
+        if not p:
+            continue
         try:
             for line in io.open(p, "r", encoding="utf-8-sig"):
                 m = re.match(r"\s*KIE_API_KEY\s*=\s*(.+)", line)
@@ -76,12 +72,12 @@ def kie_key(cfg):
                     return m.group(1).strip().strip('"').strip("'")
         except Exception:
             continue
-    return None
+    return (os.environ.get("KIE_API_KEY") or "").strip() or None
 
 def kie_balance(cfg):
     key = kie_key(cfg)
     if not key:
-        return None, "KIE_API_KEY не найден (проверь .env рядом с pipeline)"
+        return None, "KIE_API_KEY не найден (python scripts/setup.py покажет, куда его вписать)"
     req = urllib.request.Request(KIE_CREDIT_URL, headers={"Authorization": "Bearer " + key})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:

@@ -12,13 +12,13 @@
   генерацию без шот-листа, съёмку без предполёта и монтаж без сверки со сценой.
 - Три ветки: музыкальный клип, короткий рекламный ролик для товара, Suno-hook (вертикальное видео 9:16
   под фрагмент песни на suno.com).
-- Монтаж от сетки такта (ffmpeg), кадры через Kie, движение через Grok.
+- Монтаж от сетки такта (ffmpeg), кадры и видео через Kie: Grok Imagine, Kling, Gemini Omni, HappyWan.
 
-**Нужно:** Windows 10/11, Claude Code с плагинами, Python 3, ffmpeg.
+**Нужно:** Windows 10/11, Claude Code с плагинами, Python 3, Node.js, ffmpeg.
 
-**Не входит в плагин:** мост Grok, pipeline-v3 (генераторы кадров и якорей через Kie) и ключ Kie. Бесплатная
-часть — тема, сценарий, раскадровка, смета, проверки гейтами — работает сразу после установки. Кадры и видео
-платные и нужны эти внешние части.
+**Деньги:** тема, сценарий, раскадровка, смета и проверки гейтами бесплатны. Кадры и видео снимаются через
+[Kie](https://kie.ai) на вашем аккаунте: нужен свой ключ, платите вы им напрямую. Студия показывает смету и ждёт
+«да». Необязательный мост Grok в плагин не входит и для съёмки через Kie не нужен.
 
 **Лицензия:** MIT. Имена проектов в примерах и пояснениях заменены на Alpha, Bravo, Charlie, Delta.
 Установка — раздел «Установка» ниже. Подробная документация ниже, на русском.
@@ -36,13 +36,13 @@ brings you a decision. After one "yes" it shoots and edits.
   generation without a shot list, shooting without a preflight check, and assembly without a scene check.
 - Three branches: music clip, short product ad, and Suno hook (a vertical 9:16 video for a fragment of a song
   on suno.com).
-- Beat-grid montage with ffmpeg, frames through Kie, motion through Grok.
+- Beat-grid montage with ffmpeg, frames and video through Kie: Grok Imagine, Kling, Gemini Omni, HappyWan.
 
-**Requirements:** Windows 10/11, Claude Code with plugin support, Python 3, ffmpeg.
+**Requirements:** Windows 10/11, Claude Code with plugin support, Python 3, Node.js, ffmpeg.
 
-**Not included:** the Grok bridge, pipeline-v3 (frame and anchor generators via Kie) and a Kie API key. The free
-part — theme, script, storyboard, cost estimate, gate checks — works right after installation. Generating frames
-and video costs credits and needs those external parts.
+**Cost:** theme, script, storyboard, cost estimate and gate checks are free. Frames and video are generated through
+[Kie](https://kie.ai) on your own account: you need your own API key and pay Kie directly. The studio shows the
+estimate and waits for your "yes". The optional Grok bridge is not included and is not needed for Kie.
 
 **Install**
 
@@ -51,8 +51,9 @@ and video costs credits and needs those external parts.
 /plugin install clipmaker@clipmaker
 ```
 
-**First run:** copy `config/paths.json` outside the plugin, put your own paths into the copy, and point the
-`CLIPMAKER_CONFIG` environment variable at it, so plugin updates do not overwrite your settings.
+**First run:** ask Claude to "set up ClipMaker on this machine", or run `python scripts/setup.py` from the plugin
+folder, then `python scripts/gate_env.py`. Setup creates your personal settings in `%LOCALAPPDATA%\ClipMaker` and
+names the file for your Kie key. Put the key into that file yourself, never paste it into the chat.
 
 **Language and license:** the prompts, rules, knowledge base and the documentation below are written in
 Russian. MIT license. Project names in examples and explanations are replaced with Alpha, Bravo, Charlie, Delta.
@@ -87,6 +88,12 @@ hook, звук трека вшивается в ролик, в Suno выбира
 кадры и видео заказываются параллельно, монтаж собирается формулой по сетке. Деньги держат те же замки: смета с «да»,
 предполёт каждой партии, сверка первого кадра. Лицо героя сверяется по эталону до видео, повторы ловятся по кадрам.
 Режим сделан по разбору клипа, который Codex снял 21.12.2026 за два часа.
+
+**Плашки рекламного ролика кодом** (с 22.12.2026). `scripts/ad_plate.py` кладёт поверх собранного ролика цену
+«было / стало», оценку со звёздами, выгоды, слоган, призыв, название и логотип. Слова и числа берутся только из
+паспорта товара, цифры и буквы точные, правка цены — перерендер за секунды, кредиты не тратятся. Проверяет поля
+площадки, знаки шрифта и то, что текст не вылез из плашки; ролик после наложения сверяется с исходным по кадрам и
+звуку. Описание — `shared/ads/06-scene-schemes.md`, «Слой оформления».
 
 **Взрыв в надпись** (с версии 0.8.62). `scripts/logo_bang.py` считает 3D-ролик кодом: металлический символ
 взрывается в ноты на удар музыки, камера пролетает сквозь них, ноты собираются в надпись. Это заставка, логотип или
@@ -257,6 +264,7 @@ clipmaker/
 ├─ ui/studio.html               ← студийная панель (без зависимостей и интернета)
 ├─ config/paths.json            ← пути этой машины и лимиты (единственное место)
 ├─ config/platforms.json        ← профили платформ: субтитры, кадр, длина, безопасная зона
+├─ pipeline/                    ← генераторы якорей, кадров и видео через Kie
 ├─ hooks/hooks.json             ← PreToolUse → scripts/hook_guard.py
 ├─ scripts/                     ← гейты: research, script, prompts, preflight, recipes,
 │                                  assembly, env, status, hook_guard, ledger, clip_lib
@@ -374,8 +382,8 @@ Kie по API и остаток квоты Grok, фиксирует расход 
 | монтаж без сверки со сценой | `ГЕЙТ CLIPMAKER (R31): монтаж без сверки со сценой заблокирован` |
 | платный шаг на клипе, который ведёт другой агент | `ГЕЙТ CLIPMAKER (ОДИН КЛИП — ОДИН АГЕНТ): этим клипом сейчас занимается …` |
 
-Второй замок стоит в самих генераторах pipeline-v3 (`gate-marker.js`): съёмка видео и якоря в папке клипа
-сверяются с маркером гейта и без хука. У кадров (`frames.js`) второго замка пока нет, их держит хук.
+Второй замок стоит в самих генераторах (`pipeline/gate-marker.js`): съёмка видео, якоря и кадры в папке клипа
+сверяются с маркером гейта и без хука.
 
 Это не сбой. Прогнать названный гейт — запуск откроется. Обходить переименованием команд нельзя.
 
@@ -388,7 +396,15 @@ Kie по API и остаток квоты Grok, фиксирует расход 
 
 Если репозиторий приватный, владелец должен добавить ваш аккаунт GitHub в соавторы, а на машине нужен вход в GitHub (`gh auth login`).
 
-**Первый запуск: пути вашей машины.** `config/paths.json` в репозитории — шаблон с условными путями (`C:\ClipMaker\...`). Свои пути (ffmpeg, мост Grok, pipeline, корень проектов) не правьте в самом плагине: скопируйте файл за его пределы, впишите свои и задайте переменную `CLIPMAKER_CONFIG` на копию — обновление плагина её не затронет.
+**Первый запуск.** Скажите Claude: «настрой ClipMaker на этой машине» — или из папки плагина сами:
+
+```text
+python scripts/setup.py --projects "D:\Мои клипы"
+python scripts/gate_env.py
+python -m pip install librosa soundfile faster-whisper
+```
+
+Первая команда заведёт папку проектов и личные настройки в `%LOCALAPPDATA%\ClipMaker` и назовёт файл, куда вписать ключ Kie. Ключ впишите в файл сами, в чат его не вставляйте. Вторая покажет, чего не хватает, третья ставит разбор музыки. Обновление плагина личные настройки не трогает.
 
 Переменная `$env:CLIP_PROJECT` — папка текущего проекта; её читают хук и все скрипты
 (приоритет: `--project` > `CLIP_PROJECT` > cwd). Хук сверх того смотрит, куда команда
@@ -401,9 +417,12 @@ Kie по API и остаток квоты Grok, фиксирует расход 
 | Что | Ключ в `config/paths.json` |
 |---|---|
 | мост Grok: съёмка, квота, панель приёмки на localhost:7777 | `grok_bridge`, `review_panel_bat` |
-| pipeline-v3: генераторы кадров и якорей, загрузка | `pipeline` |
+| ключ Kie: файл со строкой `KIE_API_KEY=…` | `kie_env_file` |
 | ffmpeg (в PATH его нет — R22) | `ffmpeg` |
 
-Пути правятся только в `config/paths.json`: ни скиллы, ни агенты путей машины не знают.
+Генераторы якорей, кадров и видео с 28.12.2026 внутри плагина: папка `pipeline`, описание в её README.
+
+Пути правятся только в `config/paths.json` или в личном `%LOCALAPPDATA%\ClipMaker\config.json` (его поля главнее,
+заводит `scripts/setup.py`): ни скиллы, ни агенты путей машины не знают.
 
 Авторская разработка Andrej Hermann.

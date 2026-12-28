@@ -16,6 +16,10 @@
 #   by_resolution: {"720p": {"per_sec": 20, "status": "страница"}} — цена секунды зависит от разрешения
 #                  (HappyWan: 480p 10, 720p 20, 1080p 40). Статус у каждого разрешения свой: замер 480p
 #                  ничего не говорит о 720p (R23). per_sec записи остаётся ценой, когда разрешение не названо.
+#   resolution: "720p"                — для какого разрешения верна per_sec, если by_resolution нет
+#
+# 27.12.2026: compare() — сколько стоит тот же заказ на каждой модели, которой умеет снимать конвейер. Какая модель
+# подключена, из чего снимает и какие длины берёт, говорит models.json конвейера (config/paths.json → pipeline).
 #
 # 27.11.2026, «Golf». Смета вышла 3719 кр.: 71 ролик по 6 с при планах в 2,3 с. Модель
 # на 15 с с той же ценой секунды уже была, исследование о длинных дублях лежало в _research, но в
@@ -29,6 +33,67 @@ from pathlib import Path
 
 class NoPrice(Exception):
     """Модель в таблице есть, а этой длительности у неё нет."""
+
+
+def kie_models(cfg):
+    """Модели видео, которыми умеет снимать video.js: models.json конвейера. Нет файла — пусто."""
+    path = Path(str(cfg.get("pipeline") or "")) / "models.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig")).get("video") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def compare(cfg, durations, start=None, model=None):
+    """Цена одной съёмки этих длительностей на каждой подключённой модели, дешёвые сверху.
+
+    start — из чего снимаем: frame (кадр), refs (картинки без кадра), dance (видео движения); не назван —
+    первый режим модели проекта, иначе frame. Модель, которая таких длин не берёт, стоит в конце с причиной."""
+    models = kie_models(cfg)
+    if not start:
+        start = next(iter((models.get(model) or {}).get("modes") or {"frame": 0}))
+    durs = [float(d) for d in durations]
+    rows = []
+    for name, spec in models.items():
+        entry = (cfg.get("motion_prices") or {}).get(name)
+        if start not in (spec.get("modes") or {}) or not entry:
+            continue
+        lim = spec.get("duration") or {}
+        low, high = float(lim.get("min") or 0), float(entry.get("max_sec") or lim.get("max") or 0)
+        why = ""
+        if min(durs) < low:
+            why = f"не короче {low:g} с"
+        elif high and max(durs) > high:
+            why = f"не длиннее {high:g} с"
+        elif lim and not lim.get("fraction") and any(d != int(d) for d in durs):
+            why = "только целые секунды"
+        for res in (entry.get("by_resolution") or {entry.get("resolution"): None}):
+            row = {"model": name, "title": spec.get("title") or name, "resolution": res, "why": why, "start": start,
+                   "tried": spec.get("tried") or "", "credits": None, "status": "", "stale": bool(price_stale(cfg, name))}
+            if not why:
+                found = [lookup(cfg, name, d, res) for d in durs]
+                row["credits"] = round(sum(p["credits_per_clip"] for p in found), 2)
+                row["status"] = found[0]["status"]
+            rows.append(row)
+    return sorted(rows, key=lambda r: (r["credits"] is None, r["credits"] or 0))
+
+
+def print_compare(cfg, durations, start=None, model=None, resolution=None):
+    """Таблица «тот же заказ на других моделях» для смет."""
+    rows = compare(cfg, durations, start, model)
+    if not rows:
+        return
+    what = {"frame": "от кадра", "refs": "по картинкам, без кадра", "dance": "танец по видео"}
+    print(f"── ТОТ ЖЕ ЗАКАЗ НА ДРУГИХ МОДЕЛЯХ · {what.get(rows[0]['start'], rows[0]['start'])} · {len(durations)} рол., "
+          f"{sum(float(d) for d in durations):g} с, одна съёмка ──")
+    for r in rows:
+        here = r["model"] == model and _res_key(r["resolution"]) in ("", _res_key(resolution))
+        price = f"{r['credits']:>8g} кр.  ${usd(cfg, r['credits']):<6.2f}" if r["credits"] is not None else f"  не берёт: {r['why']}"
+        note = "" if r["credits"] is None else (
+            f"{r['tried']}, цена: {r['status']}" + (", давно не сверялась" if r["stale"] else ""))
+        print(f"  {'→' if here else ' '} {r['title']:<18}{r['resolution'] or '':<7}{price}  {note}  [{r['model']}]")
+    print("  Дешевле видно здесь, лучше — только пробой одной и той же сцены. Сменить: video.model и video.resolution, "
+          "затем новая смета.")
 
 
 def usd_per_credit(cfg):

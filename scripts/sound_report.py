@@ -19,6 +19,9 @@ from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clip_lib as lib
+
 SR = 48000
 SILENCE_DB = -50.0          # ниже этого окно 10 мс считается тишиной
 CLIP_LEVEL = 0.9995         # по модулю от полной шкалы
@@ -28,10 +31,8 @@ BANDS = (("sub 20-60", 20, 60), ("бас 60-250", 60, 250), ("низ-серед�
 
 
 def ffmpeg_path():
-    cfg = os.environ.get("CLIPMAKER_CONFIG") or str(Path(__file__).resolve().parent.parent / "config" / "paths.json")
     try:
-        with open(cfg, encoding="utf-8") as f:
-            return json.load(f).get("ffmpeg") or "ffmpeg"
+        return lib.load_config()["ffmpeg"]
     except (OSError, ValueError):
         return "ffmpeg"
 

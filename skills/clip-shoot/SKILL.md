@@ -35,7 +35,7 @@ description: Съёмка видео партиями 4–5 через Kie API (
 
 ```powershell
 python "${CLAUDE_PLUGIN_ROOT}/scripts/gate_preflight.py" --project "<папка>" --provider api --only S01,S02,S03
-node "<pipeline>\video.js" project.<клип>.json --provider api --only S01,S02,S03
+node "${CLAUDE_PLUGIN_ROOT}/pipeline/video.js" project.<клип>.json --provider api --only S01,S02,S03
 ```
 
 Квоту моста эта ветка не смотрит. Она считает партию: сцены × `video.duration` × цена секунды

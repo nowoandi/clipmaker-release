@@ -45,7 +45,7 @@ import clip_lib as lib
 # её сняли: хук гасит маркер ДО запуска скрипта, и две проверки на одном маркере
 # выключали друг друга (скрипт падал бы на «нет маркера предполёта»).
 VIDEO_RE = re.compile(r"clips(-\w+)?\.js\b|chain-link\.js\b|video\.js\b|agent-\w+\.js\b", re.IGNORECASE)
-# video.js из pipeline-v3 ходит и в мост, и в Kie: --provider в команде, иначе
+# video.js из pipeline ходит и в мост, и в Kie: --provider в команде, иначе
 # video.provider проекта, иначе api (video.js:41). Остальные из VIDEO_RE — только мост.
 # Различать надо, потому что маркеры считаны по разному счёту: квота моста против
 # кредитов Kie. 12.10.2026 маркер моста было не получить вовсе (квота кончилась), и
@@ -588,9 +588,9 @@ def ist_clip_projekt(pdir):
 #   2. $CLIP_PROJECT;
 #   3. cwd — и его родители: подпапка клипа принадлежит клипу;
 #   4. любой абсолютный путь в команде, если он лежит внутри клипа.
-# Папки инструментов (pipeline, grok_bridge) проектом не считаются, хотя в pipeline-v3
-# лежат project.example.json и project.sandy.json и признак ist_clip_projekt на нём
-# срабатывает: путь к anchor.js есть почти в каждой команде, и он сделал бы любой запуск
+# Папки инструментов (pipeline, grok_bridge) проектом не считаются, хотя в прежней папке
+# генераторов лежат project*.json и признак ist_clip_projekt на них срабатывает:
+# путь к anchor.js есть почти в каждой команде, и он сделал бы любой запуск
 # «неоднозначным» или проверил бы гейты не той папки.
 #
 # Не нашлась — решает, наша ли это зона. Корень клипов, pipeline или мост в cwd или в
@@ -617,7 +617,13 @@ def _pfad(text, basis):
 
 
 def _werkzeug_ordner(cfg):
-    return [Path(cfg[k]) for k in ("pipeline", "grok_bridge") if cfg.get(k)]
+    return [Path(cfg[k]) for k in ("pipeline", "pipeline_old", "grok_bridge") if cfg.get(k)]
+
+
+# Генераторы лежат в плагине (28.12.2026), а копий плагина на машине несколько: кэш Claude, кэш Codex, прошлые
+# версии, рабочее дерево. Путь из настроек — только своя копия, и запуск video.js из соседней прошёл бы мимо гейтов.
+# Поэтому чужая копия узнаётся по виду папки: …/clipmaker[/<версия>]/pipeline.
+KOPIE_RE = re.compile(r"/clipmaker[^/\"']*(?:/[^/\"']+)?/pipeline(?=[/\"'\s;&|)]|$)", re.IGNORECASE)
 
 
 def _innerhalb(p, ordner):
@@ -675,6 +681,8 @@ def finde_projekt(cmd, cwd, cfg):
     if cwd and _innerhalb(_pfad(cwd, None), zone):
         return None, f"cwd сессии — {cwd}, это не папка клипа"
     flach = cmd.replace("\\", "/").lower()
+    if KOPIE_RE.search(flach) or (cwd and KOPIE_RE.search(str(cwd).replace("\\", "/"))):
+        return None, "команда запускает генератор ClipMaker, а папки клипа в ней нет"
     for o in zone:
         if str(o).replace("\\", "/").lower().rstrip("/") in flach:
             return None, f"команда обращается к {o}, а папки клипа в ней нет"
@@ -843,7 +851,7 @@ def decide(payload):
         sys.exit(0)
     agent = agent_of(payload)
 
-    # В PowerShell \ — часть пути ("D:\Projects\"), а экранирует обратный апостроф.
+    # В PowerShell \ — часть пути ("C:\Clips\"), а экранирует обратный апостроф.
     # У Codex ярлык «Bash» ничего не говорит о диалекте: читаем обоими.
     dialects = ("\\", "`") if agent == "codex" else (("`",) if tool == "PowerShell" else ("\\",))
 

@@ -264,7 +264,7 @@ FAELLE = [
     # чтение, всё прочее (-i, -e, -f, e, w, s///e) — по-прежнему запуск или запись.
     (f"та самая команда 18.11: python-блок, затем sed -n 205,225p по {VIDEO_JS} — чтение",
      "cd \"C:/ClipMaker/plugins/x\" && PYTHONUTF8=1 python - <<'EOF'\nimport json\nprint(1)\nEOF\n"
-     f"sed -n 205,225p \"C:/ClipMaker/pipeline-v3/{VIDEO_JS}\"",
+     f"sed -n 205,225p \"C:/ClipMaker/plugin/pipeline/{VIDEO_JS}\"",
      "klip", 0),
     (f"python -c, затем sed -n 1,50p по {CLIPS_JS} — чтение",
      f'python -c "print(1)"; sed -n 1,50p {CLIPS_JS}', "klip", 0),
@@ -396,6 +396,12 @@ ORT_FAELLE = [
      "wurzel", 2, "несколько проектов", "Bash"),
     ("cwd = корень, только чтение генератора — не запуск, свободно",
      'Get-Content "{pipe}\\' + ANCHOR_JS + '"', "wurzel", 0, "", "PowerShell"),
+    ("чужая папка, генератор из копии плагина другой версии — это наша зона, обязан встать",
+     'node "C:/Users/x/.claude/plugins/cache/m/clipmaker/0.8.66/pipeline/' + VIDEO_JS + '" project.json',
+     "fremd", 2, "без папки проекта", "Bash"),
+    ("то же из кэша Codex: переход в папку генераторов, обратные черты",
+     'cd "C:\\Users\\x\\.codex\\plugins\\cache\\m\\clipmaker\\0.8.66\\pipeline"; node ' + VIDEO_JS + ' p.json',
+     "fremd", 2, "без папки проекта", "PowerShell"),
     (f"чужая папка вне корня, команда про {VIDEO_JS} — граница 29.08 цела",
      f"node {VIDEO_JS} --build", "fremd", 0, "", "Bash"),
 ]

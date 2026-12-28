@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import shutil
 import sys
 import time
 from datetime import datetime, timezone
@@ -20,10 +21,31 @@ def setup_io():
 def plugin_root():
     return Path(__file__).resolve().parent.parent
 
+def user_dir():
+    """Личная папка студии вне плагина: настройки, ключ, книга расходов. Обновление плагина её не трогает."""
+    # expanduser, а не Path.home(): тот без USERPROFILE бросает исключение, а хук на ошибке настроек молча пропускает.
+    return Path(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")) / "ClipMaker"
+
 def load_config():
-    cfg_path = os.environ.get("CLIPMAKER_CONFIG") or str(plugin_root() / "config" / "paths.json")
-    with io.open(cfg_path, "r", encoding="utf-8-sig") as f:
-        return json.load(f)
+    """Настройки. Порядок тот же, что в pipeline/settings.js: правим оба или ни одного.
+
+    CLIPMAKER_CONFIG — полный файл, если задан. Иначе config/paths.json плагина и поверх него личный
+    %LOCALAPPDATA%\\ClipMaker\\config.json: в нём только свои поля, цены и лимиты приходят с обновлением.
+    """
+    own = os.environ.get("CLIPMAKER_CONFIG")
+    with io.open(own or str(plugin_root() / "config" / "paths.json"), "r", encoding="utf-8-sig") as f:
+        cfg = json.load(f)
+    mine = user_dir() / "config.json"
+    if not own and mine.exists():
+        with io.open(str(mine), "r", encoding="utf-8-sig") as f:
+            cfg.update(json.load(f))
+    # Генераторы лежат в плагине (28.12.2026). Путь считается от места запуска, а не пишется в настройки: у Claude и у
+    # Codex свои копии, и папка каждой меняется с версией.
+    if not cfg.get("pipeline"):
+        cfg["pipeline"] = str(plugin_root() / "pipeline")
+    if not (cfg.get("ffmpeg") and Path(cfg["ffmpeg"]).exists()):
+        cfg["ffmpeg"] = shutil.which("ffmpeg") or cfg.get("ffmpeg") or "ffmpeg"
+    return cfg
 
 def read_json(path):
     with io.open(str(path), "r", encoding="utf-8-sig") as f:

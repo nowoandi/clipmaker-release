@@ -14,7 +14,7 @@ tools: ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Skill", "PowerShell"]
 Обязательно прочитай перед работой:
 - `clip-memory/canon/anchor-brief.json` — задание от художника-постановщика
 - `${CLAUDE_PLUGIN_ROOT}/shared/RULES.md` — R01, R03, R04, R05
-- `${CLAUDE_PLUGIN_ROOT}/config/paths.json` — где лежат `t2i.js` и `upload.js`, и `ref_library` — общая
+- `${CLAUDE_PLUGIN_ROOT}/config/paths.json` — настройки и `ref_library` — общая
   библиотека принятых референсов: СНАЧАЛА `scripts/ref_library.py find` (SKILL, «Сначала библиотека»)
 
 **Твоя планка — художник по референсам.** Отличает профессионала: якорь держит ровно то, что обязано

@@ -1,0 +1,147 @@
+{
+ "_comment": "Общий список моделей Kie, которыми умеют снимать video.js и frames.js (Админ 27.12.2026: «мы заходим на Kia, а там выбираем, что дешевле, и что лучше работает»). Новая модель = новая запись здесь + цена в clipmaker/config/paths.json → motion_prices. Код не меняется. Читают models.js (сборка заказа) и motion_prices.py (таблица цен). Поля взяты из docs.kie.ai, ссылка у каждой записи.",
+ "_format": "modes: из чего снимаем: frame — кадр сцены, refs — картинки scene.video_refs без кадра, dance — кадр + видео движения scene.drive. Если режимов два, выбирает project.json → video.start, без него — первый. order — тело заказа: $prompt, $frame, $refs, $frame_refs (кадр и за ним референсы), $drive, $seconds (число), $seconds_text (строка), $resolution, $aspect подставляются, остальное уходит как есть. duration — границы, целое число секунд. resolutions: как пишем мы → как ждёт Kie; default_resolution — если в проекте не названо, без него заказ не создаётся. ratio_from_frame: формат ролика берётся с кадра, поэтому кадр сверяется с заказом до оплаты. mention: как модель называет картинки в тексте. tried: чем уже снимали мы. bridge: модель есть и у моста Grok.",
+
+ "video": {
+  "grok-imagine/image-to-video": {
+   "title": "Grok Imagine", "tried": "снимали", "bridge": true,
+   "doc": "https://docs.kie.ai/market/grok-imagine/image-to-video.md",
+   "resolutions": { "480p": "480p", "720p": "720p", "1080p": "1080p" }, "default_resolution": "720p",
+   "wait_min": 15,
+   "modes": { "frame": { "refs_max": 6, "order": {
+    "image_urls": "$frame_refs", "prompt": "$prompt", "mode": "normal", "duration": "$seconds_text",
+    "resolution": "$resolution", "aspect_ratio": "$aspect" } } }
+  },
+  "grok-imagine-video-1-5-preview": {
+   "title": "Grok Imagine 1.5", "tried": "снимали", "bridge": true,
+   "doc": "https://docs.kie.ai/market/grok-imagine/1-5-preview.md",
+   "duration": { "min": 1, "max": 15 },
+   "resolutions": { "480p": "480p", "720p": "720p", "1080p": "1080p" }, "default_resolution": "720p",
+   "wait_min": 15,
+   "modes": { "frame": { "refs_max": 6, "order": {
+    "image_urls": "$frame_refs", "first_frame_url": "$frame", "prompt": "$prompt", "duration": "$seconds",
+    "resolution": "$resolution", "aspect_ratio": "$aspect", "enable_audio": false } } }
+  },
+  "happywan/video": {
+   "title": "HappyWan", "tried": "снимали",
+   "doc": "https://docs.kie.ai/market/happywan/video.md",
+   "duration": { "min": 2, "max": 45 },
+   "resolutions": { "480p": "480P", "720p": "720P", "1080p": "1080P" },
+   "wait_min": 120,
+   "modes": { "refs": { "refs_max": 50, "order": {
+    "prompt": "$prompt", "reference_task_type": "reference", "reference_image_urls": "$refs", "duration": "$seconds",
+    "resolution": "$resolution", "aspect_ratio": "$aspect", "audio": false } } }
+  },
+  "happywan/video-prime": {
+   "title": "HappyWan Prime", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/happywan/video-prime.md",
+   "duration": { "min": 2, "max": 45 },
+   "resolutions": { "480p": "480P", "720p": "720P", "1080p": "1080P" },
+   "wait_min": 120,
+   "modes": { "refs": { "refs_max": 50, "order": {
+    "prompt": "$prompt", "reference_task_type": "reference", "reference_image_urls": "$refs", "duration": "$seconds",
+    "resolution": "$resolution", "aspect_ratio": "$aspect", "audio": false } } }
+  },
+  "google/gemini-omni-flash-1-2": {
+   "title": "Omni Flash 1.2", "tried": "снимали",
+   "doc": "https://docs.kie.ai/market/google/gemini-omni-flash-1-2.md",
+   "duration": { "min": 3, "max": 15 },
+   "resolutions": { "360p": "360p", "720p": "720p", "1080p": "1080p" },
+   "aspects": ["9:16", "16:9"],
+   "wait_min": 60,
+   "modes": {
+    "frame": { "refs_max": 0, "order": { "prompt": "$prompt", "first_frame_url": "$frame", "duration": "$seconds",
+     "resolution": "$resolution", "aspect_ratio": "$aspect" } },
+    "refs": { "refs_max": 6, "order": { "prompt": "$prompt", "image_urls": "$refs", "duration": "$seconds",
+     "resolution": "$resolution", "aspect_ratio": "$aspect" } } }
+  },
+  "kling-4.0/flash-keyframe-to-video": {
+   "title": "Kling 4.0 Flash", "tried": "снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-flash-keyframe-to-video.md",
+   "duration": { "min": 3, "max": 20 }, "prompt_max": 8000,
+   "resolutions": { "720p": "720p" }, "ratio_from_frame": true,
+   "wait_min": 60,
+   "modes": { "frame": { "refs_max": 0, "mention": "@first_frame", "order": {
+    "prompt": "$prompt", "first_frame_url": "$frame", "duration": "$seconds", "resolution": "$resolution" } } }
+  },
+  "kling-4.0/flash-reference-to-video": {
+   "title": "Kling 4.0 Flash", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-flash-reference-to-video.md",
+   "duration": { "min": 3, "max": 20 }, "prompt_max": 8000,
+   "resolutions": { "720p": "720p" }, "aspects": ["9:16", "16:9", "1:1", "21:9", "4:3", "3:4"],
+   "wait_min": 60,
+   "modes": { "refs": { "refs_max": 10, "mention": "@image_1", "order": {
+    "prompt": "$prompt", "image_urls": "$refs", "duration": "$seconds", "resolution": "$resolution",
+    "aspect_ratio": "$aspect" } } }
+  },
+  "kling-4.0/keyframe-to-video": {
+   "title": "Kling 4.0", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-keyframe-to-video.md",
+   "duration": { "min": 3, "max": 30 }, "prompt_max": 8000,
+   "resolutions": { "720p": "720p", "1080p": "1080p" }, "ratio_from_frame": true,
+   "wait_min": 60,
+   "modes": { "frame": { "refs_max": 0, "mention": "@first_frame", "order": {
+    "prompt": "$prompt", "first_frame_url": "$frame", "duration": "$seconds", "resolution": "$resolution" } } }
+  },
+  "kling-4.0/reference-to-video": {
+   "title": "Kling 4.0", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-reference-to-video.md",
+   "duration": { "min": 3, "max": 30 }, "prompt_max": 8000,
+   "resolutions": { "720p": "720p", "1080p": "1080p" }, "aspects": ["9:16", "16:9", "1:1", "21:9", "4:3", "3:4"],
+   "wait_min": 60,
+   "modes": { "refs": { "refs_max": 10, "mention": "@image_1", "order": {
+    "prompt": "$prompt", "image_urls": "$refs", "duration": "$seconds", "resolution": "$resolution",
+    "aspect_ratio": "$aspect" } } }
+  },
+  "kling-4.5-preview/image-to-video": {
+   "title": "Kling 4.5 preview", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-5-preview-image-to-video.md",
+   "duration": { "min": 3, "max": 45 },
+   "resolutions": { "480p": "480p", "1080p": "1080p" }, "ratio_from_frame": true,
+   "wait_min": 60,
+   "modes": { "frame": { "refs_max": 0, "order": {
+    "prompt": "$prompt", "first_frame_url": "$frame", "duration": "$seconds", "resolution": "$resolution" } } }
+  },
+  "kling-4.5-preview/reference-to-video": {
+   "title": "Kling 4.5 preview", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/v4-5-preview-reference-to-video.md",
+   "duration": { "min": 3, "max": 45 }, "prompt_max": 20000,
+   "resolutions": { "480p": "480p", "1080p": "1080p" }, "aspects": ["9:16", "16:9", "1:1", "21:9", "4:3", "3:4"],
+   "wait_min": 60,
+   "modes": { "refs": { "refs_max": 9, "mention": "@image_1", "order": {
+    "prompt": "$prompt", "image_urls": "$refs", "duration": "$seconds", "resolution": "$resolution",
+    "aspect_ratio": "$aspect" } } }
+  },
+  "kling-2.6/motion-control": {
+   "title": "Kling 2.6 танец", "tried": "снимали",
+   "doc": "https://docs.kie.ai/market/kling/motion-control.md",
+   "duration": { "min": 3, "max": 30, "fraction": true }, "prompt_max": 2500,
+   "resolutions": { "720p": "720p", "1080p": "1080p" },
+   "wait_min": 60,
+   "modes": { "dance": { "refs_max": 0, "order": {
+    "prompt": "$prompt", "input_urls": ["$frame"], "video_urls": ["$drive"], "mode": "$resolution",
+    "character_orientation": "video" } } }
+  },
+  "kling-3.0/motion-control": {
+   "title": "Kling 3.0 танец", "tried": "не снимали",
+   "doc": "https://docs.kie.ai/market/kling/motion-control-v3.md",
+   "duration": { "min": 3, "max": 30, "fraction": true }, "prompt_max": 2500,
+   "resolutions": { "720p": "720p", "1080p": "1080p" },
+   "wait_min": 60,
+   "modes": { "dance": { "refs_max": 0, "order": {
+    "prompt": "$prompt", "input_urls": ["$frame"], "video_urls": ["$drive"], "mode": "$resolution",
+    "character_orientation": "video" } } }
+  }
+ },
+
+ "image": {
+  "gpt-image-2-text-to-image": { "title": "GPT Image 2", "tried": "снимали", "doc": "https://docs.kie.ai/market/gpt/gpt-image-2-text-to-image.md" },
+  "gpt-image-2-image-to-image": { "title": "GPT Image 2", "tried": "снимали", "refs_field": "input_urls", "doc": "https://docs.kie.ai/market/gpt/gpt-image-2-image-to-image.md" },
+  "grok-imagine-image-2-0/text-to-image": { "title": "Grok Image 2.0", "tried": "снимали", "doc": "https://docs.kie.ai/market/grok-imagine-image-2-0/text-to-image.md" },
+  "grok-imagine-image-2-0/image-edit": { "title": "Grok Image 2.0", "tried": "снимали", "refs_field": "image_urls", "doc": "https://docs.kie.ai/market/grok-imagine-image-2-0/image-to-image.md" },
+  "nano-banana-3": { "title": "Nano Banana 3", "tried": "не снимали", "refs_field": "image_input", "refs_max": 14,
+   "resolutions": { "1k": "1K", "2k": "2K" }, "default_resolution": "1k", "extra": { "output_format": "png" },
+   "_comment": "1K 4 кр., 2K 6 кр. (прайс 27.12.2026). 4K стоит 9 кр., а смета считает кадр по 6 (kie_frame_credits), поэтому 4K закрыт.",
+   "doc": "https://docs.kie.ai/market/google/nano-banana-3.md" }
+ }
+}

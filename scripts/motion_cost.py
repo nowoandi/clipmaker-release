@@ -3,6 +3,7 @@
 #   python motion_cost.py --model grok-imagine/image-to-video --duration 6 --scenes 29 [--takes 1.94] [--json]
 #   python motion_cost.py --model happywan/video --resolution 720p --duration 37 --scenes 1
 #   python motion_cost.py --project <папка> [--takes 1.5] [--json]
+#   python motion_cost.py --compare --duration 8 --scenes 4 [--start frame|refs|dance]   — тот же заказ на всех моделях
 #
 # Зачем скрипт. budget.json пишет роль (clip-line-producer), и цену секунды она раньше вычисляла
 # сама. 29.10.2026 выяснилось, что Grok в Kie подорожал с 18 до 27 кр. за ролик 6 с, а смета с
@@ -100,9 +101,13 @@ def main():
     ap.add_argument("--takes", type=float, default=None, help="съёмок на сцену; по умолчанию video_takes_factor из конфига")
     ap.add_argument("--json", action="store_true", help="напечатать блок для budget.json → motion")
     ap.add_argument("--stale-ok", action="store_true", help="считать по цене, которую давно не сверяли")
+    ap.add_argument("--compare", action="store_true", help="только таблица: сколько стоит этот заказ на каждой модели")
+    ap.add_argument("--start", choices=["frame", "refs", "dance"], default=None,
+                    help="для таблицы: снимаем от кадра, по картинкам без кадра или танец; по умолчанию video.start")
     args = ap.parse_args()
 
     cfg = lib.load_config()
+    start = args.start
     model, duration, scenes = args.model, args.duration, args.scenes
     resolution, project_pps = args.resolution, None
     mixed = None
@@ -111,6 +116,7 @@ def main():
         project = lib.read_json(lib.find_project_json(pdir, args.file))
         video = project.get("video") or {}
         model = model or video.get("model")
+        start = start or video.get("start")
         resolution = resolution or video.get("resolution")
         project_pps = video.get("cost_per_sec")
         duration = duration if duration is not None else (video.get("duration") or 6)
@@ -122,6 +128,12 @@ def main():
                 mixed = [lib.scene_seconds(s, video) for s in enabled]
     if duration is None:
         duration = 6
+    if args.compare:
+        durs = mixed or [duration] * (scenes or 1)
+        if not mp.compare(cfg, durs, start, model):
+            lib.fail("сравнивать не с чем: нет models.json в конвейере (config/paths.json → pipeline) или цен.")
+        mp.print_compare(cfg, durs, start, model, resolution)
+        return
     if not model or not scenes:
         lib.fail("нужны модель и число сцен: --model и --scenes или --project с video.model и сценами.")
     try:
@@ -189,6 +201,7 @@ def main():
         if conflict:
             print("  ВНИМАНИЕ: " + conflict)
         print("─" * 46)
+        mp.print_compare(cfg, mixed, start, model, resolution)
         return
     d = f"{duration:g}"
     print(f"── СМЕТА ДВИЖЕНИЯ · {model} · {d} с" + (f" · {r['resolution']}" if r["resolution"] else "")
@@ -212,6 +225,7 @@ def main():
     if conflict:
         print("  ВНИМАНИЕ: " + conflict)
     print("─" * 46)
+    mp.print_compare(cfg, [duration] * scenes, start, model, resolution)
 
 
 if __name__ == "__main__":
