@@ -22,7 +22,9 @@ const IDLE_MS = parseInt(process.env.KIE_HTTP_IDLE_MS || '120000', 10);
 function request(url, options, body) {
   return new Promise((resolve, reject) => {
     const mod = String(url).startsWith('http:') ? require('http') : https;   // http — только заглушка в тесте
-    const r = mod.request(url, options, (res) => {
+    // timeout — и до соединения: иначе действует предел агента Node 24 (5 с), и медленный поиск адреса обрывал запрос
+    // через 5 с с надписью «нет ответа 120 с» (02.01.2027, test-http.js).
+    const r = mod.request(url, { ...options, timeout: IDLE_MS }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         return resolve(request(res.headers.location, { method: 'GET' }, null));

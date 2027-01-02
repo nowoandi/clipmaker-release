@@ -64,7 +64,16 @@ const L = JSON.stringify(path.join(__dirname, 'lib.js'));
   check('опрос молчит до конца срока — «таймаут ожидания» и последняя ошибка сети',
     r.out.includes('S02: таймаут ожидания') && r.out.includes('нет ответа') && Date.now() - t0 < 20000, r.out);
 
-  for (const s of [mute, slow]) { s.closeAllConnections(); s.close(); }
+  // Адрес ищется дольше 5 с (02.01.2027: kie.invalid на этой машине искался 12 с). Node 24 по умолчанию обрывает
+  // сокет, который за 5 с не соединился, и запрос падал с «нет ответа 120 с» через 5 с. Предел тишины — и до соединения.
+  const fine = http.createServer((q, s) => s.end('{}'));
+  const port = (await listen(fine)).split(':').pop();
+  const lookup = "(h,o,cb)=>setTimeout(()=>o&&o.all?cb(null,[{address:'127.0.0.1',family:4}]):cb(null,'127.0.0.1',4),6000)";
+  r = await node(['-e', `require(${L}).request('http://kie.test:${port}/x',{method:'GET',lookup:${lookup}},null)`
+    + `.then(x=>console.log('ПРИШЛО '+x.status),e=>console.log('ERR '+e.message))`], {});
+  check('адрес ищется 6 с — запрос дожидается ответа, а не обрывается через 5 с', r.out.trim() === 'ПРИШЛО 200', r.out);
+
+  for (const s of [mute, slow, fine]) { s.closeAllConnections(); s.close(); }
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${n - bad} из ${n} верно`);
   process.exit(bad ? 1 : 0);
