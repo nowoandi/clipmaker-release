@@ -20,12 +20,12 @@
 
 ## Ключ
 
-Ищется по порядку: файл `kie_env_file` из настроек, `%LOCALAPPDATA%\ClipMaker\.env`, переменная `KIE_API_KEY`.
+Ищется по порядку: файл `kie_env_file` из настроек, личный `~\.clipmaker\.env` (прежний `%LOCALAPPDATA%\ClipMaker\.env` ещё читается), переменная `KIE_API_KEY`.
 В папку плагина ключ не класть.
 
 ## Проверки без денег и сети
 
-Каждая запускается отдельно: `node test-settings.js`, `test-models.js`, `test-gate-marker.js`, `test-video-parallel.js`,
+Каждая запускается отдельно: `node test-settings.js`, `test-http.js`, `test-models.js`, `test-gate-marker.js`, `test-video-parallel.js`,
 `test-happywan.js`, `test-motion-prompt.js`. Все вместе их гоняет `scripts/gate_selbsttest.py`.
 
 `test-video-parallel.js` мерит время партии: на загруженной машине строка «быстрее последовательной» может не сойтись.

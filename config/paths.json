@@ -1,8 +1,8 @@
 {
-  "_comment": "ШАБЛОН: условные пути. Свои значения кладите в %LOCALAPPDATA%\\ClipMaker\\config.json (только нужные поля, заводит scripts/setup.py): обновление плагина их не тронет. Ставка правил: R05 (длина промпта), R08-R11 (ресурсы), R22 (окружение Windows).",
+  "_comment": "ШАБЛОН: условные пути. Свои значения кладите в ~\\.clipmaker\\config.json (только нужные поля, заводит scripts/setup.py): обновление плагина их не тронет. Ставка правил: R05 (длина промпта), R08-R11 (ресурсы), R22 (окружение Windows).",
   "ffmpeg": "C:\\Tools\\ffmpeg\\ffmpeg.exe",
   "grok_bridge": "C:\\ClipMaker\\grok-bridge",
-  "_pipeline_comment": "Генераторы кадров, якорей и видео. Пусто — папка pipeline самого плагина. kie_env_file — файл со строкой KIE_API_KEY=…, пусто — %LOCALAPPDATA%\\ClipMaker\\.env. Сам ключ сюда не писать.",
+  "_pipeline_comment": "Генераторы кадров, якорей и видео. Пусто — папка pipeline самого плагина. kie_env_file — файл со строкой KIE_API_KEY=…, пусто — ~\\.clipmaker\\.env. Сам ключ сюда не писать.",
   "pipeline": "",
   "kie_env_file": "",
   "review_panel_bat": "C:\\ClipMaker\\grok-bridge\\ПРИЁМКА.bat",
@@ -14,6 +14,8 @@
   "idea_library": "C:\\ClipMaker\\projects\\_idea-library",
   "_motion_refs_comment": "Полка движений (карточки motion_ref.py и список wanted.md) вне плагина, с 20.12.2026. Раньше лежала в shared/motion-refs внутри плагина, а плагин установлен копиями у Claude и у Codex: карточка, заведённая из копии, жила бы в ней до первого обновления.",
   "motion_refs": "C:\\ClipMaker\\projects\\_motion-refs",
+  "_studio_dir_comment": "Папка студии: книга расходов, память студии, модели. Здесь пусто намеренно: папку выбирает человек (python scripts/setup.py --studio <папка>), выбор ложится в личный ~\\.clipmaker\\config.json. Пусто и там — платная съёмка не стартует. Админ 29.12.2026: «нужен или выбор, или целенаправленный запрос».",
+  "studio_dir": "",
   "_project_roots_comment": "Где лежат проекты клипов. Их ищет clip_open.py — точка входа с рабочего стола. Папка считается проектом, если в ней есть project*.json или clip-memory/.",
   "new_project_root": "C:\\ClipMaker\\projects",
   "project_roots": [

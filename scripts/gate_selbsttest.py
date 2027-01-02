@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 import sys
+import os
 import tempfile
 from pathlib import Path
 
@@ -842,7 +843,7 @@ def preflight_checks():
             clip_ledger.kie_balance, sys.argv, kie_tasks.state = orig_bal, orig_argv, orig_state
         return code, buf.getvalue()
 
-    env_old = {k: os.environ.get(k) for k in ("CLIPMAKER_CONFIG", "LOCALAPPDATA")}
+    env_old = {k: os.environ.get(k) for k in ("CLIPMAKER_CONFIG", "LOCALAPPDATA", "CLIPMAKER_STUDIO")}
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         bridge = root / "bruecke"
@@ -852,6 +853,7 @@ def preflight_checks():
         (root / "paths.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
         os.environ["CLIPMAKER_CONFIG"] = str(root / "paths.json")
         os.environ["LOCALAPPDATA"] = str(root / "appdata")
+        os.environ["CLIPMAKER_STUDIO"] = str(root / "appdata" / "ClipMaker")
         ledger = clip_ledger.ledger_path()
         try:
             n = [0]
@@ -1259,10 +1261,11 @@ def ledger_checks():
         return code, buf.getvalue()
 
     g = "grok-imagine/image-to-video"
-    env_old = os.environ.get("LOCALAPPDATA")
+    env_old = {k: os.environ.get(k) for k in ("LOCALAPPDATA", "CLIPMAKER_STUDIO")}
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         os.environ["LOCALAPPDATA"] = str(root / "appdata")
+        os.environ["CLIPMAKER_STUDIO"] = str(root / "appdata" / "ClipMaker")
         try:
             def mkproject(name, accepted, rejected):
                 pdir = root / name
@@ -1397,10 +1400,11 @@ def ledger_checks():
             rec("report --project <путь>: принятое считается в названной папке, а не в cwd",
                 code == 0 and "принято 1" in out and "20.00 кр./с" in out, out)
         finally:
-            if env_old is None:
-                os.environ.pop("LOCALAPPDATA", None)
-            else:
-                os.environ["LOCALAPPDATA"] = env_old
+            for k, x in env_old.items():
+                if x is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = x
     return results
 
 
@@ -2124,6 +2128,14 @@ def platform_checks(ffmpeg):
 
 
 def main():
+    # 29.12.2026: книга и личные настройки — в папках вне AppData. Самопроверка работает в своих временных, чтобы
+    # никогда не писать в настоящую книгу и не читать настоящий config.json.
+    iso = Path(tempfile.mkdtemp(prefix="clipmaker-selbsttest-"))
+    os.environ["CLIPMAKER_HOME"] = str(iso / "home")
+    os.environ["CLIPMAKER_STUDIO"] = str(iso / "studio")
+    # 02.01.2027: самопроверка, запущенная из хука, не должна ходить на GitHub за номером версии.
+    for k in ("CLAUDE_PLUGIN_DATA", "CLAUDE_PLUGIN_OPTION_UPDATE_NOTICES"):
+        os.environ.pop(k, None)
     errors = 0
     print("── gate_script: герой СТНЦ ──")
     for desc, form, hero, want_code, want_warn in SCRIPT_CASES:
@@ -2327,6 +2339,14 @@ def main():
         if not ok and detail:
             print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
 
+    print("\n── бесконечная поездка кодом ──")
+    ride_results = endless_ride_checks()
+    for desc, ok, detail in ride_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
+
     print("\n── полка приёмов ──")
     shelf_results = trick_shelf_checks()
     for desc, ok, detail in shelf_results:
@@ -2357,6 +2377,14 @@ def main():
         if not ok and detail:
             print("      вывод:", str(detail).strip()[-400:].replace("\n", " | "))
 
+    print("\n── сообщение о новой версии ──")
+    update_results = update_check_checks()
+    for desc, ok, detail in update_results:
+        errors += not ok
+        print(f"{'ok  ' if ok else 'FALSCH'} {desc}")
+        if not ok and detail:
+            print("      вывод:", str(detail).strip()[-600:].replace("\n", " | "))
+
     print("\n── генераторы, настройки, ключ ──")
     generator_results = generator_checks()
     for desc, ok, detail in generator_results:
@@ -2378,8 +2406,8 @@ def main():
              + len(motion_results) + len(reality_results) + len(place_results) + len(cuts_results)
              + len(slideshow_results) + len(decisions_results) + len(subtitles_results)
              + len(platform_results) + len(motion_cost_results) + len(ledger_results) + len(generator_results)
-             + len(order_results) + len(remake_results) + len(light_fx_results)
-             + len(shelf_results) + len(youtube_results) + len(capabilities_results)
+             + len(order_results) + len(remake_results) + len(light_fx_results) + len(ride_results)
+             + len(shelf_results) + len(youtube_results) + len(capabilities_results) + len(update_results)
              + len(codex_results)
              + len(conformance_results) + len(seam_results) + len(bible_results))
     print()
@@ -2581,31 +2609,68 @@ def generator_checks():
     import os
     res = []
     pipe = HERE.parent / "pipeline"
-    tests = ["test-settings.js", "test-gate-marker.js", "test-motion-prompt.js"]
+    tests = ["test-settings.js", "test-http.js", "test-gate-marker.js", "test-motion-prompt.js"]
     if Path(lib.load_config()["ffmpeg"]).exists():
         tests += ["test-models.js", "test-happywan.js", "test-video-parallel.js"]
     for t in tests:
         r = subprocess.run(["node", str(pipe / t)], capture_output=True, encoding="utf-8", errors="replace")
         res.append((f"генераторы: {t}", r.returncode == 0, (r.stdout or "")[-900:] + (r.stderr or "")))
     with tempfile.TemporaryDirectory() as tmp:
-        env = {k: v for k, v in os.environ.items() if k not in ("CLIPMAKER_CONFIG", "KIE_API_KEY")}
-        env["LOCALAPPDATA"] = tmp
+        # Новая машина (29.12.2026): личная папка CLIPMAKER_HOME пуста, папка студии не выбрана, прежняя AppData — tmp.
+        env = {k: v for k, v in os.environ.items() if k not in ("CLIPMAKER_CONFIG", "KIE_API_KEY", "CLIPMAKER_STUDIO")}
+        home = Path(tmp) / "home"
+        env["CLIPMAKER_HOME"], env["LOCALAPPDATA"] = str(home), tmp
         projects = Path(tmp) / "мои клипы"
 
         def py(*args, **extra):
             return subprocess.run([PY, *map(str, args)], capture_output=True, encoding="utf-8", errors="replace",
                                   env={**env, "PYTHONUTF8": "1", **extra})
+        (Path(tmp) / "blank.json").write_text("{}", encoding="utf-8")      # настройки чистой установки
+        r = py(HERE / "setup.py", CLIPMAKER_CONFIG=str(Path(tmp) / "blank.json"))
+        res.append(("setup.py на новой машине: ничего не заводит сам, а спрашивает папку проектов и папку студии",
+                    r.returncode == 0 and r.stdout.count("[?]") == 2 and "--projects" in r.stdout
+                    and "--studio" in r.stdout and not (home / "config.json").exists(), r.stdout + r.stderr))
         r = py(HERE / "setup.py", "--projects", projects)
-        mine = lib.read_json(Path(tmp) / "ClipMaker" / "config.json")
-        res.append(("setup.py: папка проектов заведена, в личных настройках только свои поля",
-                    r.returncode == 0 and projects.is_dir() and sorted(mine) == ["new_project_root", "project_roots"],
+        mine = lib.read_json(home / "config.json")
+        studio = projects.resolve() / "_clipmaker"
+        res.append(("setup.py --projects: папка проектов и рядом папка студии _clipmaker, в личных настройках только свои поля",
+                    r.returncode == 0 and projects.is_dir() and studio.is_dir()
+                    and sorted(mine) == ["new_project_root", "project_roots", "studio_dir"]
+                    and mine["studio_dir"] == str(studio), r.stdout + r.stderr))
+        # Прежние книги: из AppData и «без папки» сливаются в книгу студии, одна и та же трата — один раз.
+        same = {"kind": "spend", "project": "p", "stage": "frames", "kie_spent": 30.0, "at": 100}
+        (Path(tmp) / "ClipMaker").mkdir(exist_ok=True)
+        (Path(tmp) / "ClipMaker" / "ledger.jsonl").write_text(json.dumps(same) + "\n", encoding="utf-8")
+        (home / "ledger-unassigned.jsonl").write_text(json.dumps(same) + "\n" + json.dumps(dict(same, stage="shoot", kie_spent=85.5, at=200)) + "\n", encoding="utf-8")
+        r = py(HERE / "setup.py")
+        book = [json.loads(x) for x in (studio / "ledger.jsonl").read_text(encoding="utf-8").splitlines() if x]
+        res.append(("setup.py: прежние книги слиты в книгу студии без повторов и по времени, старые файлы переименованы",
+                    [e["kie_spent"] for e in book] == [30.0, 85.5] and not (home / "ledger-unassigned.jsonl").exists()
+                    and not (Path(tmp) / "ClipMaker" / "ledger.jsonl").exists(), r.stdout + r.stderr))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import clip_ledger as c; c.append({'kind': 'spend', 'kie_spent': 1}); "
+                "print(c.check())")
+        r = py("-c", code, HERE)
+        n = len((studio / "ledger.jsonl").read_text(encoding="utf-8").splitlines())
+        res.append(("книга: запись идёт в папку студии, проверка перед оплатой молчит", n == 3 and r.stdout.strip() == "None",
                     r.stdout + r.stderr))
+        bare = dict(env)
+        bare["CLIPMAKER_HOME"] = str(Path(tmp) / "home-bare")
+        r = subprocess.run([PY, "-c", code, str(HERE)], capture_output=True, encoding="utf-8", errors="replace",
+                           env={**bare, "PYTHONUTF8": "1", "CLIPMAKER_CONFIG": str(Path(tmp) / "blank.json")})
+        res.append(("книга без папки студии: трата не теряется (личная папка, предупреждение), проверка перед оплатой — стоп",
+                    (Path(tmp) / "home-bare" / "ledger-unassigned.jsonl").exists() and "ВНИМАНИЕ" in r.stderr
+                    and "не выбрана" in r.stdout, r.stdout + r.stderr))
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import clip_lib as l, clip_ledger as c; g = l.load_config(); "
                 "g['kie_env_file'] = ''; print(g['new_project_root']); print(g['pipeline']); print(c.kie_key(g))")
-        (Path(tmp) / "ClipMaker" / ".env").write_text("KIE_API_KEY=from-home\n", encoding="utf-8")
+        (home / ".env").write_text("KIE_API_KEY=from-home\n", encoding="utf-8")
         r = py("-c", code, HERE, KIE_API_KEY="from-env")
         res.append(("настройки: личные поверх плагина, генераторы — папка этой копии, ключ — личный .env раньше переменной",
                     r.stdout.split("\n")[:3] == [str(projects.resolve()), str(pipe), "from-home"], r.stdout + r.stderr))
+        (home / ".env").unlink()
+        (Path(tmp) / "ClipMaker" / ".env").write_text("KIE_API_KEY=from-legacy\n", encoding="utf-8")
+        r = py("-c", code, HERE, KIE_API_KEY="from-env")
+        res.append(("ключ: в личной папке нет — прежний .env из AppData", r.stdout.split("\n")[2:3] == ["from-legacy"],
+                    r.stdout + r.stderr))
         (Path(tmp) / "ClipMaker" / ".env").unlink()
         r = py("-c", code, HERE, KIE_API_KEY="from-env")
         res.append(("ключ: без файлов — переменная KIE_API_KEY", r.stdout.split("\n")[2:3] == ["from-env"], r.stdout + r.stderr))
@@ -2703,6 +2768,142 @@ def capabilities_checks():
     return res
 
 
+# ── Сообщение о новой версии публичной сборки (0.8.73, 02.01.2027) ─────────────────────────────
+# Без сети: «GitHub» подменён функцией, номер публичной версии читается из файла по file://.
+def update_check_checks():
+    import io
+    import contextlib
+    import update_check as uc
+    import capabilities as cap
+    res = []
+
+    def rec(desc, ok, detail=""):
+        res.append((desc, bool(ok), str(detail)))
+
+    def plugin(base, version="0.8.68", declared=True):
+        base.mkdir(parents=True, exist_ok=True)
+        d = {"name": "clipmaker", "version": version}
+        if declared:
+            d["userConfig"] = {"update_notices": {"type": "boolean", "title": "t", "description": "d"}}
+        lib.write_json(base / ".claude-plugin" / "plugin.json", d)
+        return base
+
+    class Net:
+        def __init__(self, answer):
+            self.answer, self.calls = answer, 0
+
+        def __call__(self):
+            self.calls += 1
+            return self.answer
+
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        root = plugin(t / "plugins" / "cache" / "clipmaker" / "clipmaker" / "0.8.68")
+        data = t / "data"
+
+        def env(option=None, **extra):
+            e = {"CLAUDE_PLUGIN_DATA": str(data)}
+            if option is not None:
+                e["CLAUDE_PLUGIN_OPTION_UPDATE_NOTICES"] = option
+            e.update(extra)
+            return e
+
+        def fresh():
+            if (data / uc.STATE).exists():
+                (data / uc.STATE).unlink()
+
+        rec("id плагина берётся из пути установки: cache/<маркетплейс>/<плагин>/<версия>; вне кэша — clipmaker@clipmaker",
+            (uc.plugin_id(root), uc.plugin_id(plugin(t / "plugins" / "cache" / "mine" / "clipmaker" / "1.0")),
+             uc.plugin_id(plugin(t / "loose"))) == ("clipmaker@clipmaker", "clipmaker@mine", "clipmaker@clipmaker"))
+        rec("сравнение версий по числам: 0.8.100 новее 0.8.99, 0.8.73 новее 0.8.68, мусор не новее ничего",
+            uc.newer("0.8.100", "0.8.99") and uc.newer("0.8.73", "0.8.68") and not uc.newer("0.8.68", "0.8.68")
+            and not uc.newer("abc", "0.8.68") and not uc.newer(None, "0.8.68") and not uc.newer("0.8.73", "x"))
+
+        net = Net("0.8.73")
+        got = [uc.notice(plugin(t / "private", declared=False), env("true"), "2027-01-02", net),
+               uc.notice(root, env("true", PLUGIN_ROOT=str(root)), "2027-01-02", net),
+               uc.notice(root, {"CLAUDE_PLUGIN_OPTION_UPDATE_NOTICES": "true"}, "2027-01-02", net)]
+        rec("молчит и не ходит в сеть даже при «да»: в рабочей копии (вопроса update_notices в plugin.json нет), в Codex, "
+            "без CLAUDE_PLUGIN_DATA", got == [None, None, None] and net.calls == 0, got)
+
+        fresh()
+        net = Net("0.8.73")
+        first = uc.notice(root, env(), "2027-01-02", net)
+        again = [uc.notice(root, env(), "2027-01-02", net), uc.notice(root, env(), "2027-01-05", net)]
+        ok = (first is not None and "/plugin configure clipmaker@clipmaker" in first[0]
+              and "claude plugin configure clipmaker@clipmaker --values-stdin" in first[1] and '"update_notices":"true"' in first[1])
+        rec("ответа нет — один раз просит спросить человека и называет команду записи ответа; потом молчит, в сеть не ходит",
+            ok and again == [None, None] and net.calls == 0, [first, again])
+
+        fresh()
+        net = Net("0.8.73")
+        rec("ответ «нет» — молчит и в сеть не ходит", uc.notice(root, env("false"), "2027-01-02", net) is None and net.calls == 0)
+
+        fresh()
+        net = Net("0.8.73")
+        day1 = uc.notice(root, env("true"), "2027-01-02", net)
+        same = uc.notice(root, env("true"), "2027-01-02", net)
+        day2 = uc.notice(root, env("true"), "2027-01-03", net)
+        ok = (day1 is not None and "0.8.73" in day1[0] and "0.8.68" in day1[0]
+              and "claude plugin update clipmaker@clipmaker" in day1[0] and "claude plugin marketplace update clipmaker" in day1[0]
+              and "0.8.73" in day1[1] and "без его «да»" in day1[1])
+        rec("«да» и вышла новая: пишет обе версии и как обновить; второй чат того же дня молчит без сети, назавтра напоминает снова",
+            ok and same is None and day2 is not None and net.calls == 2, [day1, same, day2, net.calls])
+
+        fresh()
+        net = Net("0.8.68")
+        same_ver = uc.notice(root, env("true"), "2027-01-02", net)
+        fresh()
+        off = Net(None)
+        offline = [uc.notice(root, env("true"), "2027-01-02", off), uc.notice(root, env("true"), "2027-01-02", off)]
+        rec("версия та же — молчит; сети нет — молчит и в тот же день больше не пробует (старт чата не ждёт дважды)",
+            same_ver is None and offline == [None, None] and off.calls == 1, [same_ver, offline, off.calls])
+
+        fresh()
+        (data / uc.STATE).write_text("{битый", encoding="utf-8")
+        rec("испорченный файл состояния не роняет проверку", uc.notice(root, env("true"), "2027-01-02", Net("0.8.73")) is not None)
+
+        src = t / "remote.json"
+        src.write_text(json.dumps({"name": "clipmaker", "version": "0.9.1"}), encoding="utf-8")
+        rec("номер версии читается из plugin.json по адресу; нет файла — None",
+            (uc.fetch_latest(src.as_uri()), uc.fetch_latest((t / "nope.json").as_uri())) == ("0.9.1", None))
+        rec("адрес проверки — plugin.json публичной сборки на GitHub",
+            uc.SOURCE == "https://raw.githubusercontent.com/nowoandi/clipmaker-release/main/.claude-plugin/plugin.json")
+
+    # Хук: строка человеку — systemMessage, строка агенту — в конец additionalContext; сбой проверки подсказку не ломает.
+    with tempfile.TemporaryDirectory() as t:
+        pdir = Path(t) / "proekt"
+        (pdir / "clip-memory").mkdir(parents=True)
+
+        def hint(fake):
+            saved_notice, saved_stdin = cap.update_check.notice, sys.stdin
+            cap.update_check.notice = fake
+            sys.stdin = io.TextIOWrapper(io.BytesIO(json.dumps({"cwd": str(pdir)}).encode("utf-8")), encoding="utf-8")
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    cap.cmd_hint(type("A", (), {"cwd": None})())
+            finally:
+                cap.update_check.notice, sys.stdin = saved_notice, saved_stdin
+            try:
+                return json.loads(out.getvalue())
+            except ValueError:
+                return {"raw": out.getvalue()}
+
+        def boom(_root):
+            raise RuntimeError("сеть упала странно")
+
+        with_notice = hint(lambda _root: ("ЧЕЛОВЕКУ", "АГЕНТУ"))
+        broken = hint(boom)
+        ctx = with_notice.get("hookSpecificOutput", {}).get("additionalContext", "")
+        rec("хук: новость о версии — systemMessage человеку и строка в конце подсказки агенту",
+            with_notice.get("systemMessage") == "ЧЕЛОВЕКУ" and ctx.endswith("АГЕНТУ") and "это проект ролика" in ctx, with_notice)
+        rec("хук: сбой проверки версии не ломает подсказку",
+            "systemMessage" not in broken and "это проект ролика" in broken.get("hookSpecificOutput", {}).get("additionalContext", ""),
+            broken)
+    return res
+
+
 # ── Быстрая полоса: заказ по готовым входам (31.10.2026) ──────────────────────────────────────
 # Повод: «Тестовый заказ видео» (30.10.2026) за 48 минут дошёл до принятого ролика, собирая файлы для гейтов руками.
 # Проверяем без сети и без трат: баланс Kie подменён, референсы заданы ссылками (заливки нет), ролики синтетические.
@@ -2759,10 +2960,11 @@ def order_checks(ffmpeg):
         (root / "projects").mkdir()
         cfg = dict(lib.load_config(), new_project_root=str(root / "projects"), order_max_scenes=3)
         lib.write_json(root / "paths.json", cfg)
-        keys = ("CLIPMAKER_CONFIG", "LOCALAPPDATA", "CLIP_PROJECT")
+        keys = ("CLIPMAKER_CONFIG", "LOCALAPPDATA", "CLIP_PROJECT", "CLIPMAKER_STUDIO")
         old_env = {k: os.environ.get(k) for k in keys}
         os.environ["CLIPMAKER_CONFIG"] = str(root / "paths.json")
         os.environ["LOCALAPPDATA"] = str(root / "appdata")
+        os.environ["CLIPMAKER_STUDIO"] = str(root / "appdata" / "ClipMaker")
         os.environ.pop("CLIP_PROJECT", None)
         tiny_png(root / "f1.png")
 
@@ -3202,6 +3404,43 @@ def remake_checks(ffmpeg):
         lib.write_json(mp, m)
         code, out = run("assemble", "--project", str(pdir))
         res.append(("ремейк: звук own без --audio — стоп", code == 2 and "--audio" in out, out))
+    return res
+
+
+# ── бесконечная поездка кодом (endless_ride.py, 29.12.2026) ───────────────────────────────────────────────
+# Повод: сцена из поста Олега Парса (t.me/olegparsart/1792), Админ 29.12.2026: «давай проверим и интегрируем».
+# Chrome здесь не нужен: проверяются отказы до запуска сцены, петля звука и счёт движения вне силуэта машины.
+def endless_ride_checks():
+    import wave
+    import numpy as np
+    import endless_ride as er
+    res = []
+    code, out = run_py("endless_ride.py", "--out", "x.mp4", "--camera", "front", "--light", "night", "stills")
+    res.append(("поездка: ночью камера спереди — стоп (фары в объектив)", code == 2 and "фары" in out, out))
+    code, out = run_py("endless_ride.py", "--out", "x.mp4", "--loop", "6.02", "stills")
+    res.append(("поездка: петля не в целое число кадров — стоп (иначе шов)", code == 2 and "не целое число кадров" in out, out))
+    code, out = run_py("endless_ride.py", "--out", "x.mp4", "--speed", "200", "stills")
+    res.append(("поездка: скорость вне 40–140 км/ч — стоп", code == 2 and "км/ч" in out, out))
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "e.wav"
+        er.write_engine(wav, 6.0, 12.0, 80.0, 1)
+        with wave.open(str(wav)) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), "<i2").reshape(-1, 2)[:, 0].astype(float)
+        n = 6 * er.SR
+        step = np.abs(np.diff(x))
+        res.append(("поездка: звук мотора повторяется с петлёй и не щёлкает на стыке",
+                    len(x) == 2 * n and np.array_equal(x[:n], x[n:]) and step[n - 2:n + 1].max() <= np.percentile(step, 99.5),
+                    f"{len(x)} {step[n - 2:n + 1].max()} {np.percentile(step, 99.5)}"))
+    a = np.zeros((100, 100), np.float32)
+    b = a.copy()
+    b[40:60, 40:60] = 255            # «машина» дёрнулась
+    hero = np.zeros((100, 100), bool)
+    hero[35:65, 35:65] = True
+    still = er.world_motion(a, b, hero)
+    b[0:10, :] = 255                 # проехал столб
+    moved = er.world_motion(a, b, hero)
+    res.append(("поездка: движение считается вне силуэта машины — тряска не в счёт, проехавший столб в счёт",
+                still == 0.0 and moved > er.MOTION_MIN, f"{still} {moved}"))
     return res
 
 

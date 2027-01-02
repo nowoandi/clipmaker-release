@@ -52,8 +52,12 @@ estimate and waits for your "yes". The optional Grok bridge is not included and 
 ```
 
 **First run:** ask Claude to "set up ClipMaker on this machine", or run `python scripts/setup.py` from the plugin
-folder, then `python scripts/gate_env.py`. Setup creates your personal settings in `%LOCALAPPDATA%\ClipMaker` and
-names the file for your Kie key. Put the key into that file yourself, never paste it into the chat.
+folder, then `python scripts/gate_env.py`. Setup creates your personal settings in `~\.clipmaker`, a studio folder
+`_clipmaker` next to your projects (the spending ledger), and names the file for your Kie key. Put the key into that
+file yourself, never paste it into the chat.
+
+**Updates:** Claude Code does not update plugins from GitHub by itself. Turn on auto-update in `/plugin` →
+Marketplaces → `clipmaker`, or answer "yes" when the plugin asks whether to notify you about new versions.
 
 **Language and license:** the prompts, rules, knowledge base and the documentation below are written in
 Russian. MIT license. Project names in examples and explanations are replaced with Alpha, Bravo, Charlie, Delta.
@@ -99,6 +103,16 @@ hook, звук трека вшивается в ролик, в Suno выбира
 взрывается в ноты на удар музыки, камера пролетает сквозь них, ноты собираются в надпись. Это заставка, логотип или
 финал клипа без кредитов и без нейросетей, около минуты на 10 с в Chrome без окна. Есть четыре металла, любой
 формат кадра и своя музыка из Suno. Ремесло описано в `shared/fx/logo-bang.md`.
+
+**Бесконечная поездка** (с версии 0.8.69). `scripts/endless_ride.py` считает ролик кодом: машина стоит, мир едет
+навстречу (разметка, берёзы, столбы, элеватор на горизонте), петля без шва со звуком мотора или под песню. Это фон
+hook-ролика или заставка без кредитов. Три камеры, закат, день и ночь, свой предмет вместо машины файлом `.js`.
+Метод взят из поста Олега Парса (t.me/olegparsart/1792). Ремесло описано в `shared/fx/endless-ride.md`.
+
+**Готовые стили кодом** (с версии 0.8.70). Рядом с ClipMaker стоит отдельный плагин Lemo-Opuscar: 99 стилей роликов,
+сделанных кодом без видеомоделей (масло, акварель, неон, аниме 80-х). Внутрь ClipMaker из него ничего не
+копируется: описания стилей открыты только для некоммерческого использования, а ролики, сделанные с ним, наши.
+Когда его звать — карта возможностей и `shared/fx/lemo-opuscar.md`.
 
 **Полка идей и образов** (с версии 0.8.51, R43). Готовые промпты и картинки, от которых можно оттолкнуться, когда
 героя, образ или весь замысел предстоит придумать. Полка и её скрипт лежат вне плагина (`paths.json → idea_library`):
@@ -288,7 +302,7 @@ STUDIO.bat                        ←  двойной щелчок, без Claud
 
 `STUDIO.bat` в корне плагина — точка входа для человека: находит проекты клипов
 (`project_roots` в `config/paths.json`) и открывает тот, с которым работали в прошлый раз —
-студия помнит последний проект в `%LOCALAPPDATA%\ClipMaker\state.json`. Список показывается,
+студия помнит последний проект в `state.json` папки студии. Список показывается,
 если памяти ещё нет или запуск идёт с ключом `--pick`; сменить проект можно и в самой панели.
 Новый клип кладётся в `new_project_root`, а не внутрь соседнего проекта. Ярлык на него кладётся на рабочий стол. Окно = работающая
 студия: закрыл окно — остановил панель, забытых процессов на портах не остаётся.
@@ -345,7 +359,7 @@ STUDIO.bat                        ←  двойной щелчок, без Claud
 Смету одного прогона считает директор картины и держит гейт перед первой платной генерацией.
 Накопительную бухгалтерию ведёт финансовый директор: `scripts/clip_ledger.py` снимает баланс
 Kie по API и остаток квоты Grok, фиксирует расход каждого этапа на диск
-(`%LOCALAPPDATA%\ClipMaker\ledger.jsonl`, вне репозитория) и считает **цену принятой
+(`ledger.jsonl` в папке студии, вне репозитория) и считает **цену принятой
 секунды** — единственную величину, которую можно сравнивать между проектами.
 
 **Движение платное с 29.10.2026** (бесплатный Grok через мост закончился): по умолчанию съёмка идёт через Kie,
@@ -404,7 +418,18 @@ python scripts/gate_env.py
 python -m pip install librosa soundfile faster-whisper
 ```
 
-Первая команда заведёт папку проектов и личные настройки в `%LOCALAPPDATA%\ClipMaker` и назовёт файл, куда вписать ключ Kie. Ключ впишите в файл сами, в чат его не вставляйте. Вторая покажет, чего не хватает, третья ставит разбор музыки. Обновление плагина личные настройки не трогает.
+Первая команда заведёт папку проектов, рядом с ней папку студии `_clipmaker` (книга расходов, память студии) и личные настройки в `~\.clipmaker`, и назовёт файл, куда вписать ключ Kie. Ключ впишите в файл сами, в чат его не вставляйте. Вторая покажет, чего не хватает, третья ставит разбор музыки. Обновление плагина личные настройки не трогает.
+
+**Обновления.** Claude Code сам новые версии с GitHub не ставит: у такого источника автообновление по умолчанию выключено. Включить его: `/plugin` → вкладка Marketplaces → `clipmaker` → auto-update; новая версия подействует со следующего запуска. Вручную:
+
+```text
+claude plugin marketplace update clipmaker
+claude plugin update clipmaker@clipmaker
+```
+
+После обновления перезапустите Claude Code.
+
+**Сообщения о новых версиях.** Плагин спрашивает: «Сообщать о новых версиях ClipMaker?». Если ответить «да», раз в день в начале чата в папке ClipMaker он читает номер последней версии из `.claude-plugin/plugin.json` этого репозитория (`raw.githubusercontent.com`) и, если вышла новая, пишет, какая и как обновиться. Больше ничего не отправляет. Если при установке вопроса не было, его один раз задаст Claude. Поменять ответ: `/plugin configure clipmaker@clipmaker` или `/config`. В Codex такого сообщения нет, плагин там обновляется вручную: `codex plugin marketplace upgrade`, затем снова `codex plugin add` с тем же именем, что при установке.
 
 Переменная `$env:CLIP_PROJECT` — папка текущего проекта; её читают хук и все скрипты
 (приоритет: `--project` > `CLIP_PROJECT` > cwd). Хук сверх того смотрит, куда команда
@@ -422,7 +447,14 @@ python -m pip install librosa soundfile faster-whisper
 
 Генераторы якорей, кадров и видео с 28.12.2026 внутри плагина: папка `pipeline`, описание в её README.
 
-Пути правятся только в `config/paths.json` или в личном `%LOCALAPPDATA%\ClipMaker\config.json` (его поля главнее,
+Пути правятся только в `config/paths.json` или в личном `~\.clipmaker\config.json` (его поля главнее,
 заводит `scripts/setup.py`): ни скиллы, ни агенты путей машины не знают.
+
+**Папка студии** (с версии 0.8.71). Книга расходов, память студии и модели лежат в одной папке, которую выбирает
+человек: `python scripts/setup.py --studio <папка>` (обычно `<папка проектов>\_clipmaker`). Сама она не заводится:
+на новой машине `setup.py` спрашивает папку проектов и папку студии, подсказка в начале чата просит агента задать
+этот вопрос, а предполёт не пускает платную съёмку, пока книге негде лежать или она закрыта на запись. До 29.12.2026
+всё это лежало в `%LOCALAPPDATA%\ClipMaker`; приложения Claude и Codex из магазина Windows видят AppData каждое
+по-своему, и книг расходов было две. Прежние книги `setup.py` сливает в книгу студии сам.
 
 Авторская разработка Andrej Hermann.

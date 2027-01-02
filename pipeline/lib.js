@@ -14,6 +14,11 @@ const CREDIT_URL = BASE + '/api/v1/chat/credit';
 
 function loadKey() { return process.env.KIE_API_KEY_OVERRIDE || settings.kieKey(); }
 
+// Предел тишины: сколько соединение может не передавать ни байта. До 30.12.2026 предела не было, и зависший запрос
+// ждал вечно (заливка 11 МБ на этой машине встала намертво, тест стоял часами). Предел на тишину, а не на весь запрос:
+// большой ролик качается долго, но байты идут. KIE_HTTP_IDLE_MS — только для теста (test-http.js).
+const IDLE_MS = parseInt(process.env.KIE_HTTP_IDLE_MS || '120000', 10);
+
 function request(url, options, body) {
   return new Promise((resolve, reject) => {
     const mod = String(url).startsWith('http:') ? require('http') : https;   // http — только заглушка в тесте
@@ -23,7 +28,12 @@ function request(url, options, body) {
         return resolve(request(res.headers.location, { method: 'GET' }, null));
       }
       const c = []; res.on('data', d => c.push(d));
+      res.on('error', reject);
       res.on('end', () => resolve({ status: res.statusCode, buf: Buffer.concat(c) }));
+    });
+    r.setTimeout(IDLE_MS, () => {
+      reject(new Error(`нет ответа ${Math.round(IDLE_MS / 1000)} с: ${String(url).split('?')[0]}`));
+      r.destroy();
     });
     r.on('error', reject);
     if (body) r.write(body);
@@ -92,11 +102,16 @@ function resolveRefs(cfg, sc) {
 async function pollTask(key, taskId, id, timeoutMs) {
   let delay = parseInt(process.env.KIE_POLL_FIRST_MS || '4000', 10);
   const deadline = Date.now() + (timeoutMs || 600000);
+  let netErr = '';
   while (Date.now() < deadline) {
     await sleep(delay);
     delay = Math.min(20000, Math.round(delay * 1.4));
-    const got = await request(API + '/recordInfo?taskId=' + encodeURIComponent(taskId),
-      { method: 'GET', headers: { Authorization: 'Bearer ' + key } }, null);
+    // Сбой сети на опросе не повод бросать задачу: она на Kie идёт и оплачена. Спросить ещё раз, до срока модели.
+    let got;
+    try {
+      got = await request(API + '/recordInfo?taskId=' + encodeURIComponent(taskId),
+        { method: 'GET', headers: { Authorization: 'Bearer ' + key } }, null);
+    } catch (e) { netErr = e.message; continue; }
     let rec; try { rec = JSON.parse(got.buf.toString('utf8')); } catch (e) { continue; }
     const d = rec.data || {};
     if (d.state === 'fail') throw new Error(id + ' fail: ' + (d.failCode || '') + ' ' + (d.failMsg || ''));
@@ -106,7 +121,7 @@ async function pollTask(key, taskId, id, timeoutMs) {
       return urls[0];
     }
   }
-  throw new Error(id + ': таймаут ожидания');
+  throw new Error(id + ': таймаут ожидания' + (netErr ? ' (последняя ошибка сети: ' + netErr + ')' : ''));
 }
 
 async function createTask(key, model, input, id) {

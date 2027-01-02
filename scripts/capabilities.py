@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clip_lib as lib
+import update_check
 
 CATEGORY = "capability"
 CHOICES = {"take": "берём", "skip": "не нужно"}
@@ -214,6 +215,15 @@ def cmd_hint(args):
                 f'"{scripts}/capabilities.py" list). Возможность берётся, только когда она нужна ролику; решение и причину '
                 f'записывает capabilities.py decide. Папка плагина: "{lib.plugin_root().as_posix()}" — это она стоит в командах '
                 "навыков как ${CLAUDE_PLUGIN_ROOT}; если переменная не подставлена, впиши путь сам.")
+        # Новая установка (29.12.2026): папку студии выбирает человек, поэтому агенту — прямая просьба спросить.
+        try:
+            no_studio = not lib.studio_dir()
+        except Exception:
+            no_studio = False
+        if no_studio:
+            text += (" Папка студии ClipMaker не выбрана: книге расходов негде лежать, платная съёмка не стартует. "
+                     "Спроси человека, где её держать (обычно <папка проектов>\\_clipmaker), и запусти "
+                     f'python "{scripts}/setup.py" --studio <папка>.')
         # Codex, открытый в папке одного клипа, не видит ни AGENTS.md, ни ролей .codex/agents папки клипов
         # (замер 20.12.2026); Claude правила папки выше читает сам.
         rules = cwd.parent / "AGENTS.md"
@@ -221,8 +231,17 @@ def cmd_hint(args):
             text += (f' Сначала прочитай правила папки клипов: "{rules.as_posix()}". Роли студии видны, только когда Codex '
                      f'открыт в "{cwd.parent.as_posix()}".')
         # Из хука — JSON: такой ответ SessionStart одинаково читают Claude и Codex.
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
-                         ensure_ascii=False) if hook else text)
+        out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
+        if hook:
+            # Новая версия публичной сборки (02.01.2027): строка человеку и строка агенту, см. update_check.py.
+            try:
+                news = update_check.notice(lib.plugin_root())
+            except Exception:
+                news = None
+            if news:
+                out["systemMessage"] = news[0]
+                out["hookSpecificOutput"]["additionalContext"] = text + " " + news[1]
+        print(json.dumps(out, ensure_ascii=False) if hook else text)
     except Exception:
         pass   # подсказка не должна мешать началу чата
 

@@ -20,7 +20,7 @@ const check = (name, ok, detail) => {
 };
 function node(args, env, cwd = tmp) {
   const clean = { ...process.env };
-  for (const k of ['CLIPMAKER_CONFIG', 'KIE_API_KEY', 'KIE_API_KEY_OVERRIDE', 'KIE_API_BASE', 'KIE_UPLOAD_BASE']) delete clean[k];
+  for (const k of ['CLIPMAKER_CONFIG', 'CLIPMAKER_HOME', 'KIE_API_KEY', 'KIE_API_KEY_OVERRIDE', 'KIE_API_BASE', 'KIE_UPLOAD_BASE']) delete clean[k];
   return new Promise(done => {
     const p = spawn(process.execPath, args, { cwd, env: { ...clean, ...env } });
     let out = '';
@@ -33,20 +33,24 @@ const key = (env) => node(['-e', `try{console.log(require(${S}).kieKey())}catch(
 
 (async () => {
   // Ключ: файл из настроек → личный .env → переменная. Настройки везде подменены, настоящий ключ не читается.
+  // Личная папка — CLIPMAKER_HOME (по умолчанию ~\.clipmaker); прежняя %LOCALAPPDATA%\ClipMaker только читается (29.12.2026).
   const full = w('full.json', { kie_env_file: w('a/.env', 'KIE_API_KEY="from-config"\n') });
   const none = w('none.json', {});
-  w('home/ClipMaker/.env', 'KIE_API_KEY=from-home\n');
-  const home = path.join(tmp, 'home'), empty = path.join(tmp, 'empty');
-  let r = await key({ CLIPMAKER_CONFIG: full, LOCALAPPDATA: home, KIE_API_KEY: 'from-env' });
+  w('home/.env', 'KIE_API_KEY=from-home\n');
+  const home = path.join(tmp, 'home'), empty = path.join(tmp, 'empty'), noLegacy = path.join(tmp, 'no-legacy');
+  let r = await key({ CLIPMAKER_CONFIG: full, CLIPMAKER_HOME: home, LOCALAPPDATA: noLegacy, KIE_API_KEY: 'from-env' });
   check('ключ: первым идёт файл из настроек', r.out.trim() === 'from-config', r.out);
-  r = await key({ CLIPMAKER_CONFIG: none, LOCALAPPDATA: home, KIE_API_KEY: 'from-env' });
+  r = await key({ CLIPMAKER_CONFIG: none, CLIPMAKER_HOME: home, LOCALAPPDATA: noLegacy, KIE_API_KEY: 'from-env' });
   check('ключ: без него — личный .env', r.out.trim() === 'from-home', r.out);
-  r = await key({ CLIPMAKER_CONFIG: none, LOCALAPPDATA: empty, KIE_API_KEY: 'from-env' });
+  w('legacy/ClipMaker/.env', 'KIE_API_KEY=from-legacy\n');
+  r = await key({ CLIPMAKER_CONFIG: none, CLIPMAKER_HOME: empty, LOCALAPPDATA: path.join(tmp, 'legacy'), KIE_API_KEY: 'from-env' });
+  check('ключ: в личной папке нет — прежний .env из %LOCALAPPDATA%\\ClipMaker', r.out.trim() === 'from-legacy', r.out);
+  r = await key({ CLIPMAKER_CONFIG: none, CLIPMAKER_HOME: empty, LOCALAPPDATA: noLegacy, KIE_API_KEY: 'from-env' });
   check('ключ: без файлов — переменная KIE_API_KEY', r.out.trim() === 'from-env', r.out);
-  r = await key({ CLIPMAKER_CONFIG: none, LOCALAPPDATA: empty });
-  check('ключа нет — отказ и путь к файлу, куда его вписать', r.out.startsWith('ERR') && r.out.includes('empty'), r.out);
-  w('home2/ClipMaker/config.json', { batch_max: 77 });
-  r = await node(['-e', `const c=require(${S}).load();console.log(c.batch_max, !!c.motion_prices)`], { LOCALAPPDATA: path.join(tmp, 'home2') });
+  r = await key({ CLIPMAKER_CONFIG: none, CLIPMAKER_HOME: empty, LOCALAPPDATA: noLegacy });
+  check('ключа нет — отказ и путь к файлу в личной папке, куда его вписать', r.out.startsWith('ERR') && r.out.includes('empty'), r.out);
+  w('home2/config.json', { batch_max: 77 });
+  r = await node(['-e', `const c=require(${S}).load();console.log(c.batch_max, !!c.motion_prices)`], { CLIPMAKER_HOME: path.join(tmp, 'home2'), LOCALAPPDATA: noLegacy });
   check('личный config.json ложится поверх настроек плагина, цены остаются из плагина', r.out.trim() === '77 true', r.out);
 
   // Заливка

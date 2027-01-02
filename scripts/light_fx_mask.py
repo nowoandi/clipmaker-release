@@ -49,8 +49,14 @@ SHORT = 1036
 
 
 def model_default():
-    """Место модели по умолчанию: рядом с памятью студии (clip_lib.state_path), вне проекта и вне репозитория."""
-    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipMaker" / "models" / "depth-anything-v2-small" / "model.onnx"
+    """Место модели по умолчанию: в папке студии (clip_lib.studio_dir), вне проекта и вне репозитория. До 29.12.2026
+    модель лежала в %LOCALAPPDATA%\\ClipMaker: там, где она уже есть, она и берётся."""
+    rel = Path("models") / "depth-anything-v2-small" / "model.onnx"
+    old = lib.legacy_dir()
+    base = lib.studio_dir() or lib.user_dir()
+    if not (base / rel).exists() and old and (old / rel).exists():
+        return old / rel
+    return base / rel
 
 
 def model_path(cli=None):

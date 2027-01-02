@@ -1,0 +1,422 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ClipMaker endless_ride</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<body>
+<script src="/three-kit.js"></script>
+<script src="/cfg.js"></script>
+<script src="/hero.js"></script>
+<script>
+// Страница-движок для scripts/endless_ride.py: бесконечная поездка. Машина и камера стоят, мир едет навстречу, как
+// беговая дорожка. Метод — из поста Олега Парса 06.12.2026 (t.me/olegparsart/1792, по скиллу endless-scene Джозефа
+// Азара): одни часы на всю сцену, мир собран из повторяющихся отрезков, три слоя скорости, туман цвета неба.
+//
+// Почему петля без шва: всё, что движется, повторяется с периодом ролика. За петлю мир проезжает P = v·L метров;
+// раскладка деревьев и столбов строится на отрезке P и повторяется, шаг столбов и плитки текстур делят P нацело,
+// колесо делает целое число оборотов, тряска складывается из частот, кратных 1/L. Поэтому кадр t = L совпадает с
+// кадром t = 0, и это проверяет endless_ride.py.
+(async () => {
+const { THREE, EffectComposer, RenderPass, UnrealBloomPass, OutputPass } = window.KIT;
+const C = window.CFG;   // {w, h, fps, loop, speed (м/с), camera, light, color, roof, seed}
+const W = C.w, H = C.h, FPS = C.fps, L = C.loop, V = C.speed;
+const P = V * L;                          // метров мира за одну петлю
+const BAND_MIN = 260;                     // столько мира должно стоять перед камерой, чтобы края прятались в тумане
+const COPIES = Math.ceil(BAND_MIN / P);   // раскладка периода P повторяется столько раз
+const BAND = P * COPIES;
+const LANE_X = 1.8;                       // машина на правой полосе, смотрит в −Z
+
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const rnd = mulberry32(C.seed);
+const rr = (a, b) => a + (b - a) * rnd();
+const fitDiv = (len, near) => len / Math.max(1, Math.round(len / near));   // ближайший делитель len к near
+const frac = x => x - Math.floor(x);
+
+// ---------- свет и время суток ----------
+const LIGHTS = {
+  golden: { top: 0x3d6fb0, horizon: 0xffb36b, bottom: 0x8a6a4a, sun: 0xffc27a, sunI: 3.2, sunDir: [-0.42, 0.16, -0.89],
+            hemiSky: 0xffd9a8, hemiGround: 0x5a4a30, hemiI: 1.1, fog: 0xf2b27a, grass: ['#8a8a3a', '#a49640', '#6f7a30'],
+            leaf: [0x9aa83a, 0xc0a13c, 0x7f9a35], hills: 0x9c7a6a, exposure: 1.0, night: false },
+  day:    { top: 0x3f7fd6, horizon: 0xcfe3f2, bottom: 0x6b7a50, sun: 0xfff4e0, sunI: 3.0, sunDir: [-0.35, 0.62, -0.7],
+            hemiSky: 0xcfe6ff, hemiGround: 0x4a5a30, hemiI: 1.3, fog: 0xc9dcea, grass: ['#5f8a32', '#6f9a3a', '#507a2c'],
+            leaf: [0x5f9a3a, 0x77aa44, 0x4c8a32], hills: 0x7f9ab0, exposure: 1.0, night: false },
+  night:  { top: 0x081230, horizon: 0x2c4470, bottom: 0x070a12, sun: 0xa8bcff, sunI: 1.1, sunDir: [0.4, 0.5, -0.75],
+            hemiSky: 0x4a5c90, hemiGround: 0x10141c, hemiI: 1.2, fog: 0x1a2844, grass: ['#24361f', '#2c3e24', '#1e2e1a'],
+            leaf: [0x2a4230, 0x324a34, 0x243a28], hills: 0x16223a, exposure: 1.35, night: true },
+};
+const S = LIGHTS[C.light];
+
+// ---------- рендер ----------
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = S.exposure;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(C.camera === 'chase' ? 42 : 46, W / H, 0.1, 6000);
+
+// Камеры. Для каждой своя полоса мира [z0, z0 + BAND]: предмет появляется на её дальнем от камеры краю и исчезает на
+// ближнем, и оба края должны лежать вне кадра — за камерой или в тумане.
+const CAMS = {
+  side:  { pos: [LANE_X + 10.8, 1.3, 0.15], look: [LANE_X - 1.0, 1.05, 0.15], z0: -BAND / 2, fog: [30, 190] },
+  chase: { pos: [LANE_X - 0.55, 2.75, 7.6], look: [LANE_X - 0.2, 0.9, -6.0], z0: -BAND + 18, fog: [35, 200] },
+  front: { pos: [LANE_X + 1.7, 0.75, -6.4], look: [LANE_X - 0.1, 0.8, 0.6], z0: -24, fog: [30, 190] },
+};
+const CAM = CAMS[C.camera];
+camera.position.set(...CAM.pos);
+camera.lookAt(...CAM.look);
+const fogNear = Math.min(CAM.fog[0], BAND - 60), fogFar = Math.min(CAM.fog[1], BAND - 30);
+scene.fog = new THREE.Fog(S.fog, fogNear, fogFar);
+
+const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(W, H), S.night ? 0.7 : 0.35, 0.6, S.night ? 0.6 : 0.92));
+composer.addPass(new OutputPass());
+
+// ---------- небо ----------
+const sunDir = new THREE.Vector3(...S.sunDir).normalize();
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, fog: false,
+  uniforms: { top: { value: new THREE.Color(S.top) }, horizon: { value: new THREE.Color(S.horizon) },
+              bottom: { value: new THREE.Color(S.bottom) }, sun: { value: new THREE.Color(S.sun) },
+              sunDir: { value: sunDir }, glow: { value: S.night ? 0.25 : 1.0 } },
+  vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `uniform vec3 top, horizon, bottom, sun, sunDir; uniform float glow; varying vec3 vDir;
+    void main(){ float y = vDir.y; vec3 c = y > 0.0 ? mix(horizon, top, pow(clamp(y,0.0,1.0), 0.55)) : mix(horizon, bottom, clamp(-y*6.0,0.0,1.0));
+      float s = max(dot(normalize(vDir), normalize(sunDir)), 0.0);
+      c += sun * (pow(s, 900.0) * 6.0 + pow(s, 40.0) * 0.45 + pow(s, 6.0) * 0.18) * glow;
+      gl_FragColor = vec4(c, 1.0); }`,
+});
+const sky = new THREE.Mesh(new THREE.SphereGeometry(4000, 48, 24), skyMat);
+sky.position.copy(camera.position);
+scene.add(sky);
+if (S.night) {
+  const n = 1400, pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const a = rr(0, Math.PI * 2), y = rr(0.06, 1), r = Math.sqrt(1 - y * y);
+    pos.set([Math.cos(a) * r * 3500, y * 3500, Math.sin(a) * r * 3500], i * 3);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const stars = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xdfe8ff, size: 2.2, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.85 }));
+  stars.position.copy(camera.position); scene.add(stars);
+}
+
+// Окружение для отражений в краске и хроме: то же небо, что в кадре.
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), skyMat));
+scene.environment = pmrem.fromScene(envScene, 0.02).texture;
+
+// ---------- свет ----------
+scene.add(new THREE.HemisphereLight(S.hemiSky, S.hemiGround, S.hemiI));
+const sunLight = new THREE.DirectionalLight(S.sun, S.sunI);
+sunLight.position.set(LANE_X + sunDir.x * 60, sunDir.y * 60, sunDir.z * 60);
+sunLight.target.position.set(LANE_X, 0, 0);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+Object.assign(sunLight.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 140 });
+sunLight.shadow.bias = -0.0004;
+sunLight.shadow.radius = 4;
+scene.add(sunLight, sunLight.target);
+
+// ---------- текстуры кодом ----------
+function canvasTex(w, h, draw, repX = 1, repY = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repX, repY);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+function speckle(g, w, h, colors, n, rMin, rMax, alpha) {
+  for (let i = 0; i < n; i++) {
+    g.globalAlpha = alpha * rr(0.4, 1); g.fillStyle = colors[i % colors.length];
+    const x = rr(0, w), y = rr(0, h), r = rr(rMin, rMax);
+    for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) { g.beginPath(); g.ellipse(x + dx, y + dy, r, r * rr(0.5, 1.5), rr(0, 3), 0, 7); g.fill(); }
+  }
+  g.globalAlpha = 1;
+}
+
+// Дорога: плитка длиной T_ROAD метров (делит P нацело), в ней два штриха разметки.
+const T_ROAD = fitDiv(P, 18);
+const ROAD_W = 9.0;                       // асфальт 7 м и по метру обочины
+const roadTex = canvasTex(256, 512, (g, w, h) => {
+  g.fillStyle = S.night ? '#1a1b1e' : '#4a4a4c'; g.fillRect(0, 0, w, h);
+  speckle(g, w, h, S.night ? ['#24252a', '#121316'] : ['#58585a', '#3c3c3e', '#606064'], 2600, 0.6, 2.2, 0.5);
+  speckle(g, w, h, ['#2e2e30'], 60, 6, 18, 0.25);                       // заплатки
+  const sh = w / ROAD_W;                                                // пикселей на метр поперёк
+  g.fillStyle = S.night ? '#3a3628' : '#8c8368'; g.fillRect(0, 0, sh, h); g.fillRect(w - sh, 0, sh, h);   // обочины
+  speckle(g, sh, h, ['#6f6a55', '#9a9078'], 300, 0.6, 1.8, 0.6);
+  g.fillStyle = S.night ? '#9a9a90' : '#e8e4d8';
+  const dash = h / T_ROAD * 3;                                          // штрих 3 м
+  for (const y0 of [0, h / 2]) g.fillRect(w / 2 - 0.06 * sh, y0, 0.12 * sh, dash);
+  g.fillRect(sh + 0.1 * sh, 0, 0.1 * sh, h); g.fillRect(w - sh - 0.2 * sh, 0, 0.1 * sh, h);               // края
+}, 1, 1);
+const ROAD_LEN = BAND + 400;
+roadTex.repeat.set(1, ROAD_LEN / T_ROAD);
+const road = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_W, ROAD_LEN),
+  new THREE.MeshStandardMaterial({ map: roadTex, roughness: S.night ? 0.55 : 0.92, metalness: 0 }));
+road.rotation.x = -Math.PI / 2; road.position.set(0, 0.012, CAM.z0 + BAND / 2); road.receiveShadow = true;
+scene.add(road);
+
+// Поле и обочины: большая плоскость с травой, плитка T_GRASS делит P.
+const T_GRASS = fitDiv(P, 24);
+const GROUND = 3000;
+const grassTex = canvasTex(512, 512, (g, w, h) => {
+  g.fillStyle = S.grass[0]; g.fillRect(0, 0, w, h);
+  speckle(g, w, h, S.grass, 900, 6, 26, 0.35);
+  speckle(g, w, h, [S.grass[2], '#3a4a22'], 2500, 0.8, 2.5, 0.5);
+}, GROUND / T_GRASS, GROUND / T_GRASS);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(GROUND, GROUND),
+  new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 }));
+ground.rotation.x = -Math.PI / 2; ground.position.set(0, 0, CAM.z0 + BAND / 2); ground.receiveShadow = true;
+scene.add(ground);
+
+// ---------- мир: предметы средней полосы ----------
+// Всё, что едет, лежит в movers: z0 — место на отрезке [0, P), z считается по часам и заворачивается в полосу.
+const movers = [];
+const addMover = (obj, zOnPeriod) => { for (let k = 0; k < COPIES; k++) { const o = k ? obj.clone() : obj; movers.push({ o, base: zOnPeriod + k * P }); scene.add(o); } };
+
+const birchTex = canvasTex(64, 512, (g, w, h) => {
+  g.fillStyle = '#ecebe4'; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 46; i++) { g.fillStyle = rnd() < 0.7 ? '#1d1d1d' : '#55534c'; const y = rr(0, h), hh = rr(2, 7), x = rr(-10, w * 0.7); g.fillRect(x, y, rr(10, w), hh); }
+});
+const trunkMat = new THREE.MeshStandardMaterial({ map: birchTex, roughness: 0.85 });
+const leafMats = S.leaf.map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.95, flatShading: true }));
+const trunkGeo = new THREE.CylinderGeometry(0.1, 0.17, 1, 7);
+const blobGeo = new THREE.IcosahedronGeometry(1, 1);
+function birch() {
+  const t = new THREE.Group(), hgt = rr(7, 13);
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat); trunk.scale.set(1, hgt, 1); trunk.position.y = hgt / 2; t.add(trunk);
+  const n = 3 + Math.floor(rnd() * 3);
+  for (let i = 0; i < n; i++) {
+    const b = new THREE.Mesh(blobGeo, leafMats[Math.floor(rnd() * leafMats.length)]);
+    const s = rr(1.1, 2.1); b.scale.set(s, s * rr(1.2, 1.7), s);
+    b.position.set(rr(-0.9, 0.9), hgt * rr(0.62, 0.95), rr(-0.9, 0.9)); b.castShadow = false; t.add(b);
+  }
+  t.rotation.y = rr(0, 6.28);
+  return t;
+}
+// Полосы берёз по обе стороны: перелески с просветами, ближе 9 м к дороге деревьев нет. Сбоку камера стоит в поле
+// справа: деревья с её стороны уходят за камеру, иначе ствол в двух метрах от объектива закрывает машину.
+const nearRight = C.camera === 'side' ? CAM.pos[0] + 2 : 9;
+for (const side of [-1, 1]) {
+  let z = rr(0, 12);
+  while (z < P - 2) {
+    const grove = rnd() < 0.62;
+    const len = grove ? rr(14, 40) : rr(10, 30);
+    if (grove) for (let zz = z; zz < Math.min(z + len, P - 1); zz += rr(2.2, 5)) {
+      const tr = birch(); tr.position.x = side < 0 ? -rr(10.5, 31.5) : rr(nearRight, nearRight + 21); addMover(tr, zz);
+    }
+    z += len;
+  }
+}
+
+// Столбы с проводами слева от дороги. Шаг делит P, поэтому провод от каждого столба к следующему всегда лёг верно.
+const POLE_STEP = fitDiv(P, 42);
+const poleMat = new THREE.MeshStandardMaterial({ color: S.night ? 0x2a2018 : 0x5a4632, roughness: 0.9 });
+const wireMat = new THREE.LineBasicMaterial({ color: S.night ? 0x05060a : 0x262222 });
+for (let z = 0; z < P - 0.01; z += POLE_STEP) {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 8.5, 7), poleMat); pole.position.y = 4.25; g.add(pole);
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.1), poleMat); bar.position.y = 7.9; g.add(bar);
+  for (const x of [-0.65, 0.65]) {
+    const pts = [];
+    for (let i = 0; i <= 12; i++) { const k = i / 12; pts.push(new THREE.Vector3(x, 7.98 - Math.sin(k * Math.PI) * 0.75, -k * POLE_STEP)); }
+    g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
+  }
+  g.position.x = -6.2;
+  addMover(g, z);
+}
+
+// Белые столбики у обочины — ближний слой, мелькает.
+const postMat = new THREE.MeshStandardMaterial({ color: 0xe8e6de, roughness: 0.6 });
+const postBand = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.6 });
+// Катафоты на столбиках с обеих сторон: ночью это единственное, что видно в темноте за машиной, — без них камера
+// спереди показывала ночью стоящий мир (проверка движения 29.12.2026: 0,001% кадра).
+const reflGeo = new THREE.BoxGeometry(0.06, 0.09, 0.006);
+const reflMat = new THREE.MeshStandardMaterial({ color: 0xff7a1a, emissive: 0xff8a2a, emissiveIntensity: S.night ? 4 : 0.2, roughness: 0.3 });
+const POST_STEP = fitDiv(P, 30);
+for (let z = 0; z < P - 0.01; z += POST_STEP) for (const side of [-1, 1]) {
+  const g = new THREE.Group();
+  const p = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 0.12), postMat); p.position.y = 0.45; g.add(p);
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.14, 0.125), postBand); b.position.y = 0.72; g.add(b);
+  for (const dz of [-0.066, 0.066]) { const r = new THREE.Mesh(reflGeo, reflMat); r.position.set(0, 0.72, dz); g.add(r); }
+  g.position.x = side * 5.0;
+  addMover(g, z + (side > 0 ? POST_STEP / 2 : 0));
+}
+
+// ---------- дальний слой: стоит на месте ----------
+// Холмы и лесополоса кольцом, элеватор на горизонте по направлению взгляда. Туман на них не действует, а цвет уже
+// разбавлен цветом неба: так горизонт выглядит далёким и не обрезается туманом.
+const viewDir = new THREE.Vector3(CAM.look[0] - CAM.pos[0], 0, CAM.look[2] - CAM.pos[2]).normalize();
+const hazy = (c, k) => new THREE.Color(c).lerp(new THREE.Color(S.fog), k);
+function ring(radius, hMin, hMax, color, haze, seg = 160) {
+  const pos = [], idx = [];
+  for (let i = 0; i <= seg; i++) {
+    const a = i / seg * Math.PI * 2;
+    const hgt = hMin + (hMax - hMin) * (0.5 + 0.5 * Math.sin(a * 3 + 1.3) * Math.sin(a * 7 + 0.4)) * rr(0.85, 1.15);
+    const x = camera.position.x + Math.cos(a) * radius, z = camera.position.z + Math.sin(a) * radius;
+    pos.push(x, -2, z, x, hgt, z);
+    if (i < seg) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: hazy(color, haze), fog: false, side: THREE.DoubleSide }));
+  scene.add(m);
+}
+ring(2400, 30, 110, S.hills, 0.55);
+ring(1500, 14, 34, S.night ? 0x0a120c : 0x3e5a2e, S.night ? 0.3 : 0.62);
+{ // элеватор: связка силосов и башня
+  const side = new THREE.Vector3(-viewDir.z, 0, viewDir.x);
+  const at = camera.position.clone().addScaledVector(viewDir, 1350).addScaledVector(side, C.camera === 'side' ? -260 : 180);
+  const m = new THREE.MeshBasicMaterial({ color: hazy(S.night ? 0x10151f : 0xb8aa98, S.night ? 0.25 : 0.5), fog: false });
+  const g = new THREE.Group();
+  for (let i = 0; i < 6; i++) { const s = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 46, 16), m); s.position.set((i - 2.5) * 14.5, 23, 0); g.add(s); }
+  const tower = new THREE.Mesh(new THREE.BoxGeometry(16, 74, 16), m); tower.position.set(52, 37, 0); g.add(tower);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20), m); head.position.set(52, 80, 0); g.add(head);
+  g.position.copy(at); g.lookAt(camera.position.x, 0, camera.position.z);
+  scene.add(g);
+}
+
+// ---------- машина ----------
+// Своя машина или предмет — файл --hero (window.HERO). Иначе собирается легковушка 70-х из простых фигур
+// по пропорциям «копейки»: длина 4,07, ширина 1,61, высота 1,44, база 2,42 м.
+function buildCar() {
+  const car = new THREE.Group(), wheels = [];
+  const paint = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(C.color), metalness: 0.35, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.12 });
+  const chrome = new THREE.MeshStandardMaterial({ color: 0xdedede, metalness: 1, roughness: 0.14 });
+  // Стекло лежит на гранях крыши: без смещения глубины две плоскости спорят и стекло идёт полосами (замер 29.12.2026).
+  const glass = new THREE.MeshStandardMaterial({ color: 0x1c2733, metalness: 0.9, roughness: 0.06, transparent: true, opacity: 0.88, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.7 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.95 });
+  const add = (geo, mat, x, y, z, parent = car) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; };
+  // кузов: нижний короб и крыша профилем, выдавленным по ширине
+  add(new THREE.BoxGeometry(1.61, 0.56, 4.07), paint, 0, 0.6, 0);
+  const prof = new THREE.Shape();
+  [[-0.78, 0], [-0.28, 0.54], [0.78, 0.54], [1.12, 0]].forEach(([z, y], i) => i ? prof.lineTo(z, y) : prof.moveTo(z, y));
+  const cab = new THREE.ExtrudeGeometry(prof, { depth: 1.42, bevelEnabled: false });
+  cab.rotateY(-Math.PI / 2); cab.translate(0.71, 0, 0);          // профиль по оси машины: перед в −Z
+  add(cab, paint, 0, 0.88, 0);
+  // стёкла: боковые и переднее/заднее чуть поверх крыши
+  for (const s of [-1, 1]) {
+    const gs = new THREE.Shape();
+    [[-0.68, 0.04], [-0.26, 0.48], [0.72, 0.48], [1.02, 0.04]].forEach(([z, y], i) => i ? gs.lineTo(z, y) : gs.moveTo(z, y));
+    const gg = new THREE.ShapeGeometry(gs); gg.rotateY(-Math.PI / 2);
+    const m = add(gg, glass, s * 0.716, 0.88, 0); m.castShadow = false;
+    add(new THREE.BoxGeometry(0.02, 0.5, 0.06), paint, s * 0.72, 1.12, 0.23);   // средняя стойка
+  }
+  // наклон стёкол — по профилю крыши: лобовое от (−0,78; 0) к (−0,28; 0,54), заднее от (1,12; 0) к (0,78; 0,54)
+  const wind = add(new THREE.PlaneGeometry(1.3, 0.72), glass, 0, 1.15, -0.53); wind.rotation.x = Math.atan2(0.5, 0.54); wind.castShadow = false;
+  const rear = add(new THREE.PlaneGeometry(1.3, 0.62), glass, 0, 1.15, 0.95); rear.rotation.x = -Math.atan2(0.34, 0.54); rear.castShadow = false;
+  // бамперы, решётка, фары, фонари
+  for (const z of [-2.06, 2.06]) add(new THREE.BoxGeometry(1.66, 0.1, 0.09), chrome, 0, 0.44, z);
+  add(new THREE.BoxGeometry(1.1, 0.2, 0.04), dark, 0, 0.66, -2.04);
+  const headOn = S.night;
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff2cc, emissiveIntensity: headOn ? 6 : 0.04, roughness: 0.2 });
+  for (const x of [-0.62, 0.62]) { const h = add(new THREE.CylinderGeometry(0.1, 0.1, 0.05, 20), headMat, x, 0.66, -2.05); h.rotation.x = Math.PI / 2; }
+  const tailMat = new THREE.MeshStandardMaterial({ color: 0x8a0a0a, emissive: 0xff1a10, emissiveIntensity: headOn ? 3.5 : 0.12, roughness: 0.3 });
+  for (const x of [-0.62, 0.62]) add(new THREE.BoxGeometry(0.34, 0.16, 0.04), tailMat, x, 0.7, 2.05);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.02, 0.03, 3.4), chrome, s * 0.81, 0.8, 0);           // молдинг
+  // колёса: шина и колпак с четырьмя спицами, чтобы вращение было видно
+  const tireGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.18, 28); tireGeo.rotateZ(Math.PI / 2);
+  const capGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.02, 24); capGeo.rotateZ(Math.PI / 2);
+  for (const [x, z] of [[-0.68, -1.21], [0.68, -1.21], [-0.68, 1.21], [0.68, 1.21]]) {
+    const w = new THREE.Group(); w.position.set(x, 0.3, z); car.add(w);
+    add(tireGeo, rubber, 0, 0, 0, w);
+    add(capGeo, chrome, Math.sign(x) * 0.095, 0, 0, w);
+    for (let k = 0; k < 2; k++) { const sp = add(new THREE.BoxGeometry(0.03, 0.34, 0.045), dark, Math.sign(x) * 0.108, 0, 0, w); sp.rotation.x = k * Math.PI / 2; }
+    wheels.push(w);
+    add(new THREE.BoxGeometry(0.06, 0.12, 0.7), dark, Math.sign(x) * 0.79, 0.62, z);   // арка
+  }
+  // мемная деталь на крыше
+  if (C.roof !== 'none') {
+    for (const z of [-0.05, 0.6]) add(new THREE.BoxGeometry(1.3, 0.04, 0.05), chrome, 0, 1.47, z);
+    if (C.roof === 'rug') {
+      // ковёр скатан и лежит вдоль машины, как его везут; торцы — спираль рулона, их видно сзади и спереди
+      const rugTex = canvasTex(256, 64, (g, w, h) => {
+        g.fillStyle = '#8a1420'; g.fillRect(0, 0, w, h);
+        for (let x = 0; x < w; x += 32) { g.fillStyle = '#d9a441'; g.beginPath(); g.moveTo(x + 16, 6); g.lineTo(x + 28, 32); g.lineTo(x + 16, 58); g.lineTo(x + 4, 32); g.fill(); g.fillStyle = '#1d2a5a'; g.fillRect(x + 13, 26, 6, 12); }
+        g.fillStyle = '#e8d8b0'; g.fillRect(0, 0, w, 4); g.fillRect(0, h - 4, w, 4);
+      });
+      const endTex = canvasTex(128, 128, (g, w, h) => {
+        g.fillStyle = '#6a0f18'; g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#d9a441'; g.lineWidth = 3; g.beginPath();
+        for (let a = 0; a < Math.PI * 12; a += 0.1) { const r = a / (Math.PI * 12) * 60; g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); }
+        g.stroke();
+      });
+      const rg = new THREE.CylinderGeometry(0.17, 0.17, 1.9, 24); rg.rotateX(Math.PI / 2);
+      const end = new THREE.MeshStandardMaterial({ map: endTex, roughness: 0.95 });
+      add(rg, [new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.95 }), end, end], 0, 1.66, 0.25);
+    } else {
+      add(new THREE.BoxGeometry(1.1, 0.32, 0.9), new THREE.MeshStandardMaterial({ color: 0x4a5a3a, roughness: 0.95 }), 0, 1.65, 0.28);
+    }
+  }
+  return { group: car, wheels, radius: 0.3 };
+}
+const hero = window.HERO ? window.HERO(window.KIT, C) : buildCar();
+hero.group.position.set(LANE_X, 0, 0);
+hero.group.traverse(o => { if (o.isMesh) o.castShadow = true; });
+scene.add(hero.group);
+// Колесо делает целое число оборотов за петлю: иначе спицы прыгнут на шве. Проскальзывание меньше процента.
+// Свой радиус колеса — в userData.radius (у трактора задние больше передних), иначе общий hero.radius.
+const revsOf = r => Math.max(1, Math.round(P / (2 * Math.PI * r)));
+const REVS = revsOf(hero.radius || 0.3);
+for (const w of hero.wheels) w.userData.revs = revsOf(w.userData.radius || hero.radius || 0.3);
+
+// Фары ночью: два прожектора вперёд по дороге.
+if (S.night && !window.HERO) {
+  for (const x of [-0.62, 0.62]) {
+    const sp = new THREE.SpotLight(0xfff0d0, 260, 75, 0.36, 0.55, 1.6);
+    sp.position.set(LANE_X + x, 0.66, -2.1); sp.target.position.set(LANE_X + x * 1.6, 0, -30);
+    scene.add(sp, sp.target);
+  }
+}
+
+// ---------- кадр ----------
+// Тряска кузова: сумма синусов с частотами, кратными 1/L, — периодична с петлёй.
+const wob = (t, ks, amp) => ks.reduce((s, [k, ph]) => s + Math.sin(2 * Math.PI * k * t / L + ph), 0) * amp / ks.length;
+const SHAKE_Y = [[Math.round(L * 2.3), 0.3], [Math.round(L * 5.1), 1.7], [Math.round(L * 11.3), 2.9]];
+const SHAKE_R = [[Math.round(L * 1.7), 0.9], [Math.round(L * 3.9), 2.2]];
+const SHAKE_P = [[Math.round(L * 1.3), 1.1], [Math.round(L * 4.4), 0.2]];
+
+function setTime(t) {
+  const dist = V * t;                                  // пройдено с начала петли
+  roadTex.offset.y = frac(dist / T_ROAD);
+  grassTex.offset.y = frac(dist / T_GRASS);
+  for (const m of movers) {
+    const z = CAM.z0 + ((m.base + dist) % BAND + BAND) % BAND;
+    m.o.position.z = z;
+  }
+  for (const w of hero.wheels) w.rotation.x = -2 * Math.PI * w.userData.revs * t / L;
+  hero.group.position.y = wob(t, SHAKE_Y, 0.012) + 0.004;
+  hero.group.rotation.z = wob(t, SHAKE_R, 0.006);
+  hero.group.rotation.x = wob(t, SHAKE_P, 0.004);
+}
+
+window.renderFrame = i => { setTime(i / FPS); composer.render(); };
+window.info = () => {
+  const gl = renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+  return { gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : '?', period_m: +P.toFixed(1), copies: COPIES,
+           movers: movers.length, revs: REVS, pole_step: +POLE_STEP.toFixed(2), road_tile: +T_ROAD.toFixed(2) };
+};
+// Силуэт машины: белым по чёрному, без неба, тумана и свечения. Проверка движения смотрит всё, кроме него (и
+// полосы вокруг): камера стоит, трясётся только машина, поэтому вне силуэта кадр меняется лишь от едущего мира.
+window.heroMask = () => {
+  const mine = new Set(); hero.group.traverse(o => mine.add(o));
+  const saved = [];
+  scene.traverse(o => { if ((o.isMesh || o.isLine || o.isPoints || o.isSprite) && !mine.has(o)) { saved.push([o, o.visible]); o.visible = false; } });
+  const keep = { bg: scene.background, fog: scene.fog, tm: renderer.toneMapping };
+  scene.background = new THREE.Color(0x000000); scene.fog = null; renderer.toneMapping = THREE.NoToneMapping;
+  scene.overrideMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  renderer.setRenderTarget(null); renderer.render(scene, camera);
+  scene.overrideMaterial = null; scene.background = keep.bg; scene.fog = keep.fog; renderer.toneMapping = keep.tm;
+  for (const [o, v] of saved) o.visible = v;
+};
+setTime(0); composer.render();
+window.ready = true;
+})().catch(e => { window.problem = { error: String(e && e.stack || e) }; window.ready = true; });
+</script>

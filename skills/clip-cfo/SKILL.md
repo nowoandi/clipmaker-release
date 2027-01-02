@@ -19,7 +19,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/clip_ledger.py" record --project P --stage
 python "${CLAUDE_PLUGIN_ROOT}/scripts/clip_ledger.py" report --project P --project-dir "<папка>" --days 30
 ```
 
-Книга лежит вне репозитория: `%LOCALAPPDATA%\ClipMaker\ledger.jsonl`. Одна строка — одно
+Книга лежит вне репозитория: `ledger.jsonl` в папке студии (`studio_dir`; `python clip_ledger.py report` печатает путь). Одна строка — одно
 событие, книга переживает сессии, сжатие контекста и переустановку плагина.
 
 ## Порядок работы

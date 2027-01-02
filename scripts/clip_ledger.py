@@ -5,8 +5,8 @@
 # вместе с сессией, и через неделю на вопрос «сколько стоил клип» ответа нет.
 # Здесь факт расхода фиксируется на диск и переживает всё.
 #
-# Хранилище — вне репозитория плагина (траты не коммитятся):
-#   %LOCALAPPDATA%\ClipMaker\ledger.jsonl   (одна строка = одно событие)
+# Хранилище — вне репозитория плагина (траты не коммитятся), в папке студии, которую выбирает человек:
+#   <studio_dir>\ledger.jsonl   (одна строка = одно событие; почему не AppData — clip_lib.py, 29.12.2026)
 #
 # Режимы:
 #   snapshot                     — снять баланс Kie по API и остаток квоты Grok
@@ -33,19 +33,102 @@ KIE_CREDIT_URL = "https://api.kie.ai/api/v1/chat/credit"
 # Этапы книги, на которых платится видео Kie. Зеркало KIE_VIDEO_STAGES в gate_preflight.py:
 # правим обе или ни одной.
 KIE_VIDEO_STAGES = {"shoot", "video", "motion", "video_kie"}
+UNASSIGNED = "ledger-unassigned.jsonl"   # в личной папке: траты, пока папка студии не выбрана или закрыта
+
+
 def ledger_path():
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipMaker"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / "ledger.jsonl"
+    """Книга в папке студии. None — папка не выбрана."""
+    d = lib.studio_dir()
+    if not d:
+        return None
+    try:
+        d.mkdir(parents=True, exist_ok=True)      # как раньше: папка книги есть, как только путь спросили
+    except OSError:
+        pass                                      # закрыта на запись — скажет check()
+    return d / "ledger.jsonl"
+
+
+def check():
+    """Почему в книгу нельзя писать, или None. Зовётся до платной генерации (gate_preflight), а не после неё:
+    29.12.2026 Codex в чате ChatGPT снял партию за 85,5 кр., а книга оказалась ему закрыта на запись."""
+    p = ledger_path()
+    if p is None:
+        return ("папка студии не выбрана: книге расходов негде лежать. Спроси человека, где её держать (обычно "
+                "<папка проектов>\\_clipmaker), и запусти: python setup.py --studio <папка>")
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with io.open(str(p), "a", encoding="utf-8"):
+            pass
+    except OSError as e:
+        return (f"книга расходов {p} закрыта на запись ({type(e).__name__}). Так бывает в песочнице: чат ChatGPT "
+                f"или облако видят только свою папку. Работать там, где открыта папка проектов")
+    return None
+
 
 def append(event):
+    """Записать событие. Книга закрыта или не выбрана — строка уходит в личную папку (её подберёт setup.py),
+    а если и та закрыта, печатается целиком: потерять факт оплаты хуже, чем оставить его в выводе."""
     event["at"] = int(time.time())
-    with io.open(str(ledger_path()), "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    line = json.dumps(event, ensure_ascii=False)
+    p = ledger_path()
+    for target in ([p] if p else []) + [lib.user_dir() / UNASSIGNED]:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with io.open(str(target), "a", encoding="utf-8", newline="\n") as f:
+                f.write(line + "\n")
+        except OSError:
+            continue
+        if target != p:
+            print(f"ВНИМАНИЕ: книга расходов {'не выбрана' if p is None else 'закрыта'}, трата записана в {target}. "
+                  f"python setup.py --studio <папка> перенесёт её в книгу", file=sys.stderr)
+        return target
+    print("КНИГА НЕ ЗАПИСАНА, сохрани строку руками: " + line, file=sys.stderr)
+    return None
+
+
+def read_lines(path):
+    out = []
+    for line in io.open(str(path), "r", encoding="utf-8-sig"):
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                pass
+    return out
+
+
+def merge(target, sources):
+    """Слить книги в target: одинаковое событие (все поля совпали) берётся один раз, порядок — по времени.
+    Прежняя target остаётся рядом копией .bak-<дата>. Вернуть (добавлено, всего)."""
+    target = Path(target)
+    have = read_lines(target) if target.exists() else []
+    seen = {json.dumps(e, sort_keys=True, ensure_ascii=False) for e in have}
+    added = []
+    for src in sources:
+        for e in read_lines(src):
+            k = json.dumps(e, sort_keys=True, ensure_ascii=False)
+            if k not in seen:
+                seen.add(k)
+                added.append(e)
+    if not added:
+        return 0, len(have)
+    rows = sorted(have + added, key=lambda e: e.get("at") or 0)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and target.stat().st_size:      # пустую (её заводит check()) копировать незачем
+        bak = target.with_name(target.name + ".bak-" + time.strftime("%Y-%m-%d-%H%M%S"))
+        bak.write_bytes(target.read_bytes())
+    tmp = target.with_name(target.name + ".part")
+    with io.open(str(tmp), "w", encoding="utf-8", newline="\n") as f:
+        for e in rows:
+            f.write(json.dumps(e, ensure_ascii=False) + "\n")
+    tmp.replace(target)
+    return len(added), len(rows)
+
 
 def load_events():
     p = ledger_path()
-    if not p.exists():
+    if not p or not p.exists():
         return []
     out = []
     for line in io.open(str(p), "r", encoding="utf-8-sig"):
@@ -62,7 +145,7 @@ def kie_key(cfg):
 
     Порядок тот же, что kieKey() в pipeline/settings.js. Рядом с генераторами ключ не ищется: они в плагине,
     а папка плагина уходит в git и в открытую сборку."""
-    for p in [cfg.get("kie_env_file"), str(lib.user_dir() / ".env")]:
+    for p in [cfg.get("kie_env_file"), str(lib.personal_file(".env"))]:
         if not p:
             continue
         try:
@@ -428,7 +511,7 @@ def cmd_report(args, cfg):
     print(f"── БУХГАЛТЕРИЯ · событий {len(spends)} за {args.days} дн. " + "─" * 8)
     if not spends:
         print("  пусто. Расход не фиксировался — значит ответа «сколько стоило» нет.")
-        print(f"  книга: {ledger_path()}")
+        print(f"  книга: {ledger_path() or 'не выбрана (python setup.py --studio <папка>)'}")
         return
 
     price = lib.grok_price(cfg)
@@ -490,7 +573,7 @@ def cmd_report(args, cfg):
     bal, err = kie_balance(cfg)
     if bal is not None:
         print(f"  баланс Kie сейчас: {bal}")
-    print(f"  книга: {ledger_path()}")
+    print(f"  книга: {ledger_path() or 'не выбрана (python setup.py --studio <папка>)'}")
 
 def main():
     lib.setup_io()

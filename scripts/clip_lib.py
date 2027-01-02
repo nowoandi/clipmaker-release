@@ -21,21 +21,54 @@ def setup_io():
 def plugin_root():
     return Path(__file__).resolve().parent.parent
 
+# Личное и общее студии — 29.12.2026. Раньше всё лежало в %LOCALAPPDATA%\ClipMaker. Приложения Claude и Codex из
+# магазина Windows пишут в AppData каждое в свою скрытую копию, и книг расходов стало две: у Claude 419 строк, в
+# настоящей одна, съёмка Codex не попала ни в одну. Админ 29.12.2026: «починить надо, надо только продумать
+# систему, где будет создаваться эта папка, если это будет новая установка … нужен или выбор, или целенаправленный
+# запрос». Поэтому:
+#   user_dir()   — ~\.clipmaker: личные настройки config.json и ключ .env. Домашнюю папку магазинные приложения не
+#                  подменяют (там же ~\.claude и ~\.codex);
+#   studio_dir() — папка студии из настроек (studio_dir): книга расходов, память студии, модели. Её выбирает человек
+#                  (setup.py --studio), сама она не заводится. Не выбрана — None, и платная съёмка не стартует.
+# CLIPMAKER_HOME и CLIPMAKER_STUDIO подменяют обе папки: для самопроверок, чтобы они не трогали настоящую книгу.
+
 def user_dir():
-    """Личная папка студии вне плагина: настройки, ключ, книга расходов. Обновление плагина её не трогает."""
+    """Личная папка вне плагина: config.json и .env. Обновление плагина её не трогает."""
     # expanduser, а не Path.home(): тот без USERPROFILE бросает исключение, а хук на ошибке настроек молча пропускает.
-    return Path(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")) / "ClipMaker"
+    env = os.environ.get("CLIPMAKER_HOME")
+    return Path(env) if env else Path(os.path.expanduser("~")) / ".clipmaker"
+
+def legacy_dir():
+    """Прежняя личная папка %LOCALAPPDATA%\\ClipMaker. Только читается: настройки и ключ, если в новой их нет."""
+    base = os.environ.get("LOCALAPPDATA")
+    return Path(base) / "ClipMaker" if base else None
+
+def personal_file(name):
+    """config.json или .env: из ~\\.clipmaker, иначе из прежней папки, иначе путь в новой (файла ещё нет)."""
+    p = user_dir() / name
+    old = legacy_dir()
+    if not p.exists() and old and (old / name).exists():
+        return old / name
+    return p
+
+def studio_dir(cfg=None):
+    """Папка студии: книга расходов, память студии, модели. None — не выбрана (setup.py спросит)."""
+    env = os.environ.get("CLIPMAKER_STUDIO")
+    if env:
+        return Path(env)
+    value = str(((cfg if cfg is not None else load_config()).get("studio_dir")) or "").strip()
+    return Path(value) if value else None
 
 def load_config():
     """Настройки. Порядок тот же, что в pipeline/settings.js: правим оба или ни одного.
 
     CLIPMAKER_CONFIG — полный файл, если задан. Иначе config/paths.json плагина и поверх него личный
-    %LOCALAPPDATA%\\ClipMaker\\config.json: в нём только свои поля, цены и лимиты приходят с обновлением.
+    ~\\.clipmaker\\config.json (personal_file): в нём только свои поля, цены и лимиты приходят с обновлением.
     """
     own = os.environ.get("CLIPMAKER_CONFIG")
     with io.open(own or str(plugin_root() / "config" / "paths.json"), "r", encoding="utf-8-sig") as f:
         cfg = json.load(f)
-    mine = user_dir() / "config.json"
+    mine = personal_file("config.json")
     if not own and mine.exists():
         with io.open(str(mine), "r", encoding="utf-8-sig") as f:
             cfg.update(json.load(f))
@@ -113,8 +146,8 @@ def read_marker(pdir, name, ttl_min):
 
 def state_path():
     """Память самой студии — какой проект открывали последним. Живёт вне проекта
-    и вне репозитория: это состояние рабочего места, а не данные клипа."""
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipMaker"
+    и вне репозитория: это состояние рабочего места, а не данные клипа. Папка студии не выбрана — личная папка."""
+    base = studio_dir() or user_dir()
     base.mkdir(parents=True, exist_ok=True)
     return base / "state.json"
 

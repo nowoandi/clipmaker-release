@@ -42,6 +42,10 @@ def main():
     else:
         problems.append(f"генераторы не найдены: {pipeline}")
 
+    # Папка студии не выбрана — бесплатная часть работает, а платную не пустит предполёт (clip_ledger.check).
+    problem = clip_ledger.check()
+    print(f"[+] книга расходов: {clip_ledger.ledger_path()}" if not problem else f"[~] {problem}")
+
     # Без ключа бесплатная часть (сценарий, раскадровка, смета) работает, поэтому это не стоп.
     if clip_ledger.kie_key(cfg):
         print("[+] ключ Kie найден")

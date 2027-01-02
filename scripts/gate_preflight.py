@@ -198,6 +198,11 @@ def frames_gate(args, pdir, scenes, project):
 
 
 def kie_preflight(args, cfg, pdir, pjson, project):
+    # 29.12.2026: Codex в чате ChatGPT снял партию за 85,5 кр., а в книгу записать не смог — она была ему закрыта.
+    # Деньги без записи — смета врёт. Поэтому книга проверяется до оплаты.
+    problem = clip_ledger.check()
+    if problem:
+        lib.fail("КНИГА РАСХОДОВ: " + problem)
     video = project.get("video") or {}
     model = video.get("model")
     duration = video.get("duration") or 6          # то же умолчание, что video.js:86
